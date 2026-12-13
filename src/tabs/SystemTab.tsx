@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
+import NumberFlow from '@number-flow/react';
 import type {
   AppSettings,
   BridgeConnectionStatus,
@@ -12,6 +14,7 @@ import {
   validateBridgeUrl,
 } from '../services/shizukuBridge';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { ElevatedConfirmModal } from '../components/MotionWidgets';
 import {
   Cpu,
   HardDrive,
@@ -28,6 +31,10 @@ import {
   EyeOff,
   FileSpreadsheet,
   AlertCircle,
+  Activity,
+  ScanEye,
+  StickyNote,
+  Database,
 } from 'lucide-react';
 
 interface SystemTabProps {
@@ -85,6 +92,9 @@ export function SystemTab({
   const [draftBridgeToken, setDraftBridgeToken] = useState(settings.bridge.secretToken);
   const [draftTelegram, setDraftTelegram] = useState<TelegramBotConfig>(settings.telegram);
   const [telegramValidationError, setTelegramValidationError] = useState<string | null>(null);
+  const [bridgeShakeCount, setBridgeShakeCount] = useState(0);
+  const [telegramShakeCount, setTelegramShakeCount] = useState(0);
+  const [persistPromptOpen, setPersistPromptOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -138,6 +148,12 @@ export function SystemTab({
 
   const handleSaveAndTestBridge = async () => {
     void nativeBridge.haptic('light');
+    const urlValidation = validateBridgeUrl(draftBridgeUrl);
+    if (!urlValidation.valid) {
+      setBridgeShakeCount((c) => c + 1);
+      void nativeBridge.haptic('heavy');
+      return;
+    }
     const cleanUrl = draftBridgeUrl.trim() || 'http://127.0.0.1:8787';
     onUpdateSettings({
       ...settings,
@@ -163,10 +179,14 @@ export function SystemTab({
         setTelegramValidationError(
           whitelistCheck.error || 'Enter at least one numeric Allowed Telegram Chat ID.'
         );
+        setTelegramShakeCount((c) => c + 1);
+        void nativeBridge.haptic('heavy');
         return;
       }
       if (!draftTelegram.botToken.trim()) {
         setTelegramValidationError('Enter your Telegram Bot Token before linking.');
+        setTelegramShakeCount((c) => c + 1);
+        void nativeBridge.haptic('heavy');
         return;
       }
     }
@@ -222,7 +242,12 @@ export function SystemTab({
             </span>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <motion.div
+            key={`bridge-shake-${bridgeShakeCount}`}
+            animate={bridgeShakeCount > 0 ? { x: [0, -8, 8, -5, 5, 0] } : { x: 0 }}
+            transition={{ duration: 0.36, ease: 'easeInOut' }}
+            className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2"
+          >
             <label className="block text-xs text-zinc-300">
               Bridge URL (Local / LAN)
               <input
@@ -230,7 +255,11 @@ export function SystemTab({
                 value={draftBridgeUrl}
                 onChange={(e) => setDraftBridgeUrl(e.target.value)}
                 placeholder="http://127.0.0.1:8787"
-                className="mt-1 min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 font-mono text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none"
+                className={`mt-1 min-h-[44px] w-full rounded-xl border bg-[#09090B] px-3 font-mono text-xs text-zinc-100 focus:outline-none ${
+                  !bridgeUrlCheck.valid
+                    ? 'border-amber-400/70'
+                    : 'border-[#27272A] focus:border-zinc-500'
+                }`}
               />
             </label>
 
@@ -255,7 +284,7 @@ export function SystemTab({
                 </button>
               </div>
             </label>
-          </div>
+          </motion.div>
 
           {!bridgeUrlCheck.valid && (
             <p className="mt-2 flex items-center gap-1.5 text-xs text-amber-300">
@@ -285,7 +314,7 @@ export function SystemTab({
 
             <button
               type="button"
-              disabled={testingBridge || !bridgeUrlCheck.valid}
+              disabled={testingBridge}
               onClick={() => void handleSaveAndTestBridge()}
               className="inline-flex min-h-[40px] items-center gap-2 rounded-full bg-zinc-100 px-4 text-xs font-semibold text-[#09090B] transition-colors hover:bg-white disabled:opacity-50 whitespace-nowrap"
             >
@@ -344,7 +373,12 @@ export function SystemTab({
             </button>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <motion.div
+            key={`telegram-shake-${telegramShakeCount}`}
+            animate={telegramShakeCount > 0 ? { x: [0, -8, 8, -5, 5, 0] } : { x: 0 }}
+            transition={{ duration: 0.36, ease: 'easeInOut' }}
+            className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2"
+          >
             <label className="block text-xs text-zinc-300">
               Bot Token (from @BotFather)
               <div className="relative mt-1">
@@ -382,7 +416,7 @@ export function SystemTab({
                 className="mt-1 min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 font-mono text-xs text-zinc-100 focus:border-zinc-500 focus:outline-none tabular-nums"
               />
             </label>
-          </div>
+          </motion.div>
 
           {/* Granular Permission Toggles */}
           <div className="mt-3.5">
@@ -566,7 +600,7 @@ export function SystemTab({
             </div>
             <button
               type="button"
-              onClick={() => void handleRequestPersist()}
+              onClick={() => setPersistPromptOpen(true)}
               className="min-h-[38px] rounded-full border border-[#27272A] bg-[#141417] px-3.5 text-xs font-medium text-zinc-100 hover:border-zinc-500 whitespace-nowrap"
             >
               {storageInfo?.persisted ? 'Persisted' : 'Request Persistence'}
@@ -575,8 +609,87 @@ export function SystemTab({
         </section>
       </div>
 
-      {/* Right Column: CSV & JSON Backup Archive, Hybrid Cloud Fallback, PWA & Capacitor Bridge */}
+      {/* Right Column: 2-Column Minimal Stat Cards, CSV & JSON Backup Archive, Hybrid Cloud Fallback, PWA */}
       <div className="flex flex-col gap-5">
+        {/* 2-Column Minimal Offline Telemetry Stat Cards (NumberFlow + Minimal Bar Sparklines) */}
+        <section aria-label="Offline usage statistics" className="grid grid-cols-2 gap-3">
+          {[
+            {
+              id: 'stat-logs',
+              label: 'Tool Logs',
+              value: toolLogsCount,
+              unit: '',
+              sub: 'Needle 3 local calls',
+              icon: <Activity className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />,
+              bars: [32, 48, 40, 66, 54, 78, Math.min(100, 26 + toolLogsCount * 12)],
+            },
+            {
+              id: 'stat-vision',
+              label: 'Vision Scans',
+              value: visionRecordsCount,
+              unit: '',
+              sub: 'Mirage OCR records',
+              icon: <ScanEye className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />,
+              bars: [22, 34, 52, 42, 60, 48, Math.min(100, 24 + visionRecordsCount * 18)],
+            },
+            {
+              id: 'stat-notes',
+              label: 'Quick Notes',
+              value: notesCount,
+              unit: '',
+              sub: 'Saved in IndexedDB',
+              icon: <StickyNote className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />,
+              bars: [28, 40, 36, 58, 68, 62, Math.min(100, 28 + notesCount * 16)],
+            },
+            {
+              id: 'stat-models',
+              label: 'Cached Weights',
+              value: Math.round(totalModelMB),
+              unit: 'MB',
+              sub: `${models.length} WASM bundles`,
+              icon: <Database className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />,
+              bars: [65, 65, 72, 72, 85, 85, 100],
+            },
+          ].map((stat) => (
+            <div
+              key={stat.id}
+              className="flex flex-col justify-between rounded-2xl border border-[#27272A] bg-[#141417] p-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-zinc-400">{stat.label}</span>
+                {stat.icon}
+              </div>
+
+              <div className="mt-2.5 flex items-baseline gap-1">
+                <NumberFlow
+                  value={stat.value}
+                  className="font-display text-2xl font-bold tracking-tight text-zinc-50 tabular-nums"
+                />
+                {stat.unit && (
+                  <span className="font-mono text-xs font-medium text-zinc-400">
+                    {stat.unit}
+                  </span>
+                )}
+              </div>
+
+              {/* Minimal 7-bar sparkline */}
+              <div className="mt-3 flex h-7 items-end gap-1" aria-hidden="true">
+                {stat.bars.map((heightPct, bIdx) => (
+                  <span
+                    key={bIdx}
+                    style={{ height: `${Math.max(18, heightPct)}%` }}
+                    className={`flex-1 rounded-sm transition-all duration-300 ${
+                      bIdx === stat.bars.length - 1 ? 'bg-zinc-200' : 'bg-[#27272A]'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              <p className="mt-2 truncate font-mono text-[10px] text-zinc-500">{stat.sub}</p>
+            </div>
+          ))}
+        </section>
+
         {/* Data Export & Import Archive (CSV + JSON) */}
         <section
           aria-label="Offline data export and backup"
@@ -588,27 +701,6 @@ export function SystemTab({
           <p className="mt-1 text-xs leading-relaxed text-zinc-400">
             Compile local tool execution logs, scanned Mirage vision JSON records, and quick notes into a downloadable CSV or full JSON backup archive (bridge &amp; bot secrets excluded).
           </p>
-
-          <div className="mt-3.5 grid grid-cols-3 gap-2 rounded-xl border border-[#27272A] bg-[#09090B] p-3 text-center">
-            <div>
-              <p className="font-mono text-lg font-bold text-zinc-50 tabular-nums">
-                {toolLogsCount}
-              </p>
-              <p className="text-[11px] text-zinc-500">Tool Logs</p>
-            </div>
-            <div className="border-x border-[#27272A]">
-              <p className="font-mono text-lg font-bold text-zinc-50 tabular-nums">
-                {visionRecordsCount}
-              </p>
-              <p className="text-[11px] text-zinc-500">Vision JSON</p>
-            </div>
-            <div>
-              <p className="font-mono text-lg font-bold text-zinc-50 tabular-nums">
-                {notesCount}
-              </p>
-              <p className="text-[11px] text-zinc-500">Quick Notes</p>
-            </div>
-          </div>
 
           <input
             ref={fileInputRef}
@@ -725,9 +817,35 @@ export function SystemTab({
               <label htmlFor="needle-threshold" className="text-zinc-300">
                 Needle 3 confidence threshold
               </label>
-              <span className="font-mono font-semibold text-zinc-100 tabular-nums">
-                {Math.round(settings.confidenceThreshold * 100)}%
+              <span className="inline-flex items-baseline font-mono font-semibold text-zinc-100 tabular-nums">
+                <NumberFlow value={Math.round(settings.confidenceThreshold * 100)} />
+                <span>%</span>
               </span>
+            </div>
+            <div className="mt-2 flex items-center gap-1.5">
+              {[0.6, 0.75, 0.9].map((preset) => {
+                const active = Math.abs(settings.confidenceThreshold - preset) < 0.01;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      void nativeBridge.haptic('light');
+                      onUpdateSettings({
+                        ...settings,
+                        confidenceThreshold: preset,
+                      });
+                    }}
+                    className={`min-h-[30px] flex-1 rounded-full border text-[11px] font-mono font-semibold tabular-nums transition-colors ${
+                      active
+                        ? 'border-zinc-300 bg-[#222227] text-white'
+                        : 'border-[#27272A] bg-[#09090B] text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+                    }`}
+                  >
+                    {Math.round(preset * 100)}%
+                  </button>
+                );
+              })}
             </div>
             <input
               id="needle-threshold"
@@ -742,7 +860,7 @@ export function SystemTab({
                   confidenceThreshold: parseFloat(e.target.value),
                 })
               }
-              className="mt-2 h-1.5 w-full accent-zinc-200 cursor-pointer"
+              className="mt-2.5 h-1.5 w-full accent-zinc-200 cursor-pointer"
             />
             <p className="mt-1.5 text-[11px] text-zinc-500">
               Status:{' '}
@@ -782,6 +900,23 @@ export function SystemTab({
           </div>
         </section>
       </div>
+
+      {/* Offline Persistent Storage Permission Prompt */}
+      <ElevatedConfirmModal
+        open={persistPromptOpen}
+        title="Protect Offline Vault"
+        description="Request persistent browser storage so IndexedDB notes, medical reports, and cached .cact weights are not evicted."
+        variant="accent"
+        icon={<HardDrive className="h-9 w-9" strokeWidth={1.85} aria-hidden="true" />}
+        metaLabel="OFFLINE STORAGE PERMISSION"
+        confirmLabel="Allow Persistence"
+        cancelLabel="Not Now"
+        onConfirm={() => {
+          setPersistPromptOpen(false);
+          void handleRequestPersist();
+        }}
+        onCancel={() => setPersistPromptOpen(false)}
+      />
     </div>
   );
 }

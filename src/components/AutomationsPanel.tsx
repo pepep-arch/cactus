@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AutomationStep,
   AutomationStepKind,
@@ -7,15 +7,24 @@ import type {
 } from '../types';
 import { nativeBridge } from '../services/nativeBridge';
 import {
+  CollapsingStepChecklist,
+  type CollapsingStepItem,
+} from './MotionWidgets';
+import {
   Play,
   Plus,
   Trash2,
   Clock,
   Send,
   Zap,
-  ArrowRight,
   CheckCircle2,
   X,
+  Camera,
+  ScanEye,
+  StickyNote,
+  Smartphone,
+  Timer,
+  MessageSquare,
 } from 'lucide-react';
 
 interface AutomationsPanelProps {
@@ -36,6 +45,25 @@ const STEP_TEMPLATES: Array<{ kind: AutomationStepKind; label: string; defaultCo
   { kind: 'send_message', label: 'Draft Message via Shizuku', defaultConfig: { recipient: 'Sam', body: 'Status update from Cactus Field' } },
 ];
 
+function getStepIcon(kind: AutomationStepKind) {
+  switch (kind) {
+    case 'take_screenshot':
+      return <Camera className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'mirage_ocr':
+      return <ScanEye className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'save_note':
+      return <StickyNote className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'launch_app':
+      return <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'set_timer':
+      return <Timer className="h-3.5 w-3.5" aria-hidden="true" />;
+    case 'send_message':
+      return <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />;
+    default:
+      return <Zap className="h-3.5 w-3.5" aria-hidden="true" />;
+  }
+}
+
 export function AutomationsPanel({
   workflows,
   runningWorkflowId,
@@ -49,6 +77,11 @@ export function AutomationsPanel({
   const [description, setDescription] = useState('');
   const [trigger, setTrigger] = useState<AutomationTriggerType>('manual');
   const [triggerValue, setTriggerValue] = useState('On demand');
+  const [completedByWorkflow, setCompletedByWorkflow] = useState<
+    Record<string, Record<string, boolean>>
+  >({});
+  const runTimersRef = useRef<number[]>([]);
+
   const [selectedSteps, setSelectedSteps] = useState<AutomationStep[]>([
     {
       id: 'draft-1',
@@ -63,6 +96,53 @@ export function AutomationsPanel({
       config: {},
     },
   ]);
+
+  useEffect(() => {
+    return () => {
+      runTimersRef.current.forEach((id) => window.clearTimeout(id));
+      runTimersRef.current = [];
+    };
+  }, []);
+
+  const handleToggleStep = (workflowId: string, stepId: string) => {
+    setCompletedByWorkflow((prev) => ({
+      ...prev,
+      [workflowId]: {
+        ...(prev[workflowId] ?? {}),
+        [stepId]: !prev[workflowId]?.[stepId],
+      },
+    }));
+  };
+
+  const handleResetWorkflowSteps = (workflowId: string) => {
+    setCompletedByWorkflow((prev) => ({
+      ...prev,
+      [workflowId]: {},
+    }));
+  };
+
+  const handleTriggerRun = (wf: AutomationWorkflow) => {
+    runTimersRef.current.forEach((id) => window.clearTimeout(id));
+    runTimersRef.current = [];
+
+    // Reset this workflow's checklist so each step visibly collapses into the horizontal icon chain
+    setCompletedByWorkflow((prev) => ({ ...prev, [wf.id]: {} }));
+
+    wf.steps.forEach((step, idx) => {
+      const timerId = window.setTimeout(() => {
+        setCompletedByWorkflow((prev) => ({
+          ...prev,
+          [wf.id]: {
+            ...(prev[wf.id] ?? {}),
+            [step.id]: true,
+          },
+        }));
+      }, 240 + idx * 290);
+      runTimersRef.current.push(timerId);
+    });
+
+    onRunWorkflow(wf);
+  };
 
   const handleAddStep = (kind: AutomationStepKind) => {
     const tpl = STEP_TEMPLATES.find((t) => t.kind === kind);
@@ -245,6 +325,20 @@ export function AutomationsPanel({
       <div className="space-y-3">
         {workflows.map((wf) => {
           const isRunning = runningWorkflowId === wf.id;
+          const checklistItems: CollapsingStepItem[] = wf.steps.map((step) => ({
+            id: step.id,
+            title: step.label,
+            detail:
+              step.kind === 'set_timer' && step.config.durationSec
+                ? `Duration: ${Math.round(Number(step.config.durationSec) / 60)} min`
+                : step.kind === 'launch_app' && step.config.appName
+                ? `Target app: ${step.config.appName}`
+                : step.kind === 'send_message' && step.config.recipient
+                ? `Recipient: ${step.config.recipient}`
+                : undefined,
+            icon: getStepIcon(step.kind),
+          }));
+
           return (
             <article
               key={wf.id}
@@ -304,26 +398,24 @@ export function AutomationsPanel({
                 </div>
               </div>
 
-              {/* Step chain */}
-              <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-300">
-                {wf.steps.map((step, idx) => (
-                  <span key={step.id} className="inline-flex items-center gap-1.5">
-                    <span className="rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 py-1 font-mono">
-                      {step.label}
-                    </span>
-                    {idx < wf.steps.length - 1 && (
-                      <ArrowRight className="h-3 w-3 text-zinc-600" aria-hidden="true" />
-                    )}
-                  </span>
-                ))}
+              {/* Collapsing Checklist-to-Icon-Chain Runner */}
+              <div className="mt-3.5 border-t border-[#27272A]/80 pt-3">
+                <CollapsingStepChecklist
+                  groupId={`wf-${wf.id}`}
+                  steps={checklistItems}
+                  completedIds={completedByWorkflow[wf.id] ?? {}}
+                  onToggle={(stepId) => handleToggleStep(wf.id, stepId)}
+                  onReset={() => handleResetWorkflowSteps(wf.id)}
+                  tone="neutral"
+                />
               </div>
 
-              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#27272A] pt-3">
-                <div className="min-w-0 text-[11px] text-zinc-400">
+              <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#27272A] pt-3">
+                <div className="min-w-0 flex-1 text-[11px] text-zinc-400">
                   {wf.lastRunSummary ? (
-                    <span className="inline-flex items-center gap-1.5 text-emerald-400">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{wf.lastRunSummary}</span>
+                    <span className="flex items-start gap-1.5 text-emerald-400">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="leading-snug break-words">{wf.lastRunSummary}</span>
                     </span>
                   ) : (
                     <span>Persisted in IndexedDB · Ready offline</span>
@@ -333,7 +425,7 @@ export function AutomationsPanel({
                 <button
                   type="button"
                   disabled={isRunning}
-                  onClick={() => onRunWorkflow(wf)}
+                  onClick={() => handleTriggerRun(wf)}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#27272A] bg-[#09090B] px-4 text-xs font-semibold text-zinc-100 transition-colors hover:border-zinc-500 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />

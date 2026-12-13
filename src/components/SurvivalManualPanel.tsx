@@ -5,13 +5,12 @@ import { SURVIVAL_CHAPTERS, searchSurvivalChapters } from '../data/survivalManua
 import { SurvivalDiagram } from './SurvivalDiagrams';
 import { nativeBridge } from '../services/nativeBridge';
 import { MORPH_SPRING } from './MotionPrimitives';
+import { CollapsingStepChecklist } from './MotionWidgets';
 import {
   Search,
   Bookmark,
   Volume2,
   Radio,
-  CheckSquare,
-  Square,
   CheckCircle2,
   XCircle,
   Plus,
@@ -467,87 +466,33 @@ export function SurvivalManualPanel({
                     </ol>
                   </div>
 
-                  {/* Interactive Persisted Checklist */}
-                  {(() => {
-                    const completedChecklistCount = expandedChapter.checklist.filter((item) =>
-                      Boolean(checklistState[item.id])
-                    ).length;
-                    const checklistGroups = expandedChapter.checklist.reduce<
-                      Array<{ groupName: string | null; items: typeof expandedChapter.checklist }>
-                    >((acc, item) => {
-                      const groupName = item.group ?? null;
-                      const existing = acc.find((g) => g.groupName === groupName);
-                      if (existing) {
-                        existing.items.push(item);
-                      } else {
-                        acc.push({ groupName, items: [item] });
-                      }
-                      return acc;
-                    }, []);
-
-                    return (
-                      <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="font-display text-sm font-semibold text-zinc-100">
-                            {expandedChapter.checklistTitle}
-                          </h3>
-                          <span className="font-mono text-xs text-rose-300 tabular-nums">
-                            {completedChecklistCount} / {expandedChapter.checklist.length} done
+                  {/* Collapsing Checklist-to-Icon-Chain (Persisted in IndexedDB) */}
+                  <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4">
+                    <CollapsingStepChecklist
+                      groupId={`survival-${expandedChapter.id}`}
+                      tone="emergency"
+                      title={expandedChapter.checklistTitle}
+                      steps={expandedChapter.checklist.map((item, idx) => ({
+                        id: item.id,
+                        title: item.text,
+                        detail: item.group ?? undefined,
+                        icon: (
+                          <span className="font-mono text-[11px] font-bold tabular-nums">
+                            {idx + 1}
                           </span>
-                        </div>
-
-                        <div className="mt-3 space-y-3">
-                          {checklistGroups.map((grp, gIdx) => (
-                            <div key={grp.groupName ?? `grp-${gIdx}`}>
-                              {grp.groupName && (
-                                <p className="mb-1.5 text-[11px] font-semibold text-zinc-400">
-                                  {grp.groupName}
-                                </p>
-                              )}
-                              <div className="space-y-1.5">
-                                {grp.items.map((item) => {
-                                  const checked = Boolean(checklistState[item.id]);
-                                  return (
-                                    <button
-                                      key={item.id}
-                                      type="button"
-                                      aria-pressed={checked}
-                                      onClick={() => {
-                                        void nativeBridge.haptic('light');
-                                        onToggleChecklistItem(item.id);
-                                      }}
-                                      className={`flex min-h-[42px] w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
-                                        checked
-                                          ? 'border-[#27272A] bg-[#09090B] text-zinc-500'
-                                          : 'border-[#27272A] bg-[#141417] text-zinc-200 hover:border-rose-500/40'
-                                      }`}
-                                    >
-                                      <span className="mt-0.5 shrink-0">
-                                        {checked ? (
-                                          <CheckSquare
-                                            className="h-4 w-4 text-rose-400"
-                                            aria-hidden="true"
-                                          />
-                                        ) : (
-                                          <Square
-                                            className="h-4 w-4 text-zinc-500"
-                                            aria-hidden="true"
-                                          />
-                                        )}
-                                      </span>
-                                      <span className={checked ? 'line-through' : ''}>
-                                        {item.text}
-                                      </span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })()}
+                        ),
+                      }))}
+                      completedIds={checklistState}
+                      onToggle={(itemId) => onToggleChecklistItem(itemId)}
+                      onReset={() => {
+                        expandedChapter.checklist.forEach((item) => {
+                          if (checklistState[item.id]) {
+                            onToggleChecklistItem(item.id);
+                          }
+                        });
+                      }}
+                    />
+                  </div>
 
                   {/* Do / Do Not Callouts */}
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

@@ -5,6 +5,11 @@ import { nativeBridge } from '../services/nativeBridge';
 import { shizukuBridge, DEMO_PHONE_SCREEN_URL } from '../services/shizukuBridge';
 import { SlidingSegmentedTabs, TextShimmer } from '../components/MotionPrimitives';
 import {
+  AttachmentTileStrip,
+  ElevatedConfirmModal,
+  type AttachmentTileItem,
+} from '../components/MotionWidgets';
+import {
   Camera,
   Image as ImageIcon,
   Video,
@@ -60,7 +65,23 @@ export function VisionTab({
   const [selectedObjId, setSelectedObjId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [liveCameraOn, setLiveCameraOn] = useState(false);
+  const [cameraPromptOpen, setCameraPromptOpen] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [scanHistory, setScanHistory] = useState<Record<string, VisionScanResult>>(() =>
+    latestScan ? { [latestScan.id]: latestScan } : {}
+  );
+  const [attachedTiles, setAttachedTiles] = useState<AttachmentTileItem[]>(() =>
+    latestScan
+      ? [
+          {
+            id: latestScan.id,
+            src: latestScan.imageUrl,
+            alt: latestScan.sceneSummary,
+            progress: 100,
+          },
+        ]
+      : []
+  );
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -69,6 +90,22 @@ export function VisionTab({
 
   useEffect(() => {
     setScan(latestScan);
+    if (latestScan) {
+      setScanHistory((prev) => ({ ...prev, [latestScan.id]: latestScan }));
+      setAttachedTiles((prev) =>
+        prev.some((t) => t.id === latestScan.id)
+          ? prev
+          : [
+              ...prev.slice(-4),
+              {
+                id: latestScan.id,
+                src: latestScan.imageUrl,
+                alt: latestScan.sceneSummary,
+                progress: 100,
+              },
+            ]
+      );
+    }
   }, [latestScan]);
 
   useEffect(() => {
@@ -87,12 +124,8 @@ export function VisionTab({
     setLiveCameraOn(false);
   };
 
-  const toggleLiveCamera = async () => {
+  const startLiveCamera = async () => {
     setCameraError(null);
-    if (liveCameraOn) {
-      stopLiveCamera();
-      return;
-    }
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError(
         'Live camera preview is unavailable in this browser. Use Camera, Gallery, or Capture Phone Screen.'
@@ -119,6 +152,15 @@ export function VisionTab({
     }
   };
 
+  const toggleLiveCamera = () => {
+    setCameraError(null);
+    if (liveCameraOn) {
+      stopLiveCamera();
+      return;
+    }
+    setCameraPromptOpen(true);
+  };
+
   const runMirageOnImage = async (
     imageUrl: string,
     presetId: 'desk' | 'medkit' | 'phonescreen' | 'custom',
@@ -127,6 +169,27 @@ export function VisionTab({
     height = 900,
     avgLuminance = 132
   ) => {
+    const tempTileId = `tile-${Date.now()}`;
+    setAttachedTiles((prev) => [
+      ...prev.slice(-4),
+      {
+        id: tempTileId,
+        src: imageUrl,
+        alt: `Mirage ${source} scan`,
+        progress: 14,
+      },
+    ]);
+
+    const progressTimer = window.setInterval(() => {
+      setAttachedTiles((prev) =>
+        prev.map((t) =>
+          t.id === tempTileId
+            ? { ...t, progress: Math.min(92, t.progress + 18) }
+            : t
+        )
+      );
+    }, 110);
+
     setIsScanning(true);
     setSelectedObjId(null);
     void nativeBridge.haptic('light');
@@ -139,9 +202,19 @@ export function VisionTab({
         height,
         avgLuminance,
       });
+      window.clearInterval(progressTimer);
+      setScanHistory((prev) => ({ ...prev, [res.id]: res }));
+      setAttachedTiles((prev) =>
+        prev.map((t) =>
+          t.id === tempTileId
+            ? { id: res.id, src: res.imageUrl, alt: res.sceneSummary, progress: 100 }
+            : t
+        )
+      );
       setScan(res);
       onScanComplete(res);
     } finally {
+      window.clearInterval(progressTimer);
       setIsScanning(false);
     }
   };
@@ -480,10 +553,35 @@ export function VisionTab({
             </div>
           )}
 
-          {/* Reference-Style OCR Detected Text Card + Full-Width Send to Agent Pill */}
-          {scan && (
+          {/* 56x56 Attachment Tile Strip + OCR Detected Text Card + Full-Width Send to Agent Pill */}
+          {(scan || attachedTiles.length > 0) && (
             <div className="border-t border-[#27272A] bg-[#09090B] p-3.5 space-y-2.5">
-              {primaryOcrPreview && (
+              {attachedTiles.length > 0 && (
+                <div className="flex items-center justify-between gap-3">
+                  <AttachmentTileStrip
+                    items={attachedTiles}
+                    onSelect={(tileId) => {
+                      const matched = scanHistory[tileId];
+                      if (matched) setScan(matched);
+                    }}
+                    onDismiss={(tileId) => {
+                      setAttachedTiles((prev) => {
+                        const remaining = prev.filter((t) => t.id !== tileId);
+                        if (scan?.id === tileId) {
+                          const fallback = remaining[remaining.length - 1];
+                          setScan(fallback ? scanHistory[fallback.id] ?? null : null);
+                        }
+                        return remaining;
+                      });
+                    }}
+                  />
+                  <span className="font-mono text-[10px] text-zinc-500 tabular-nums shrink-0">
+                    {attachedTiles.length} capture{attachedTiles.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+              )}
+
+              {scan && primaryOcrPreview && (
                 <div className="flex items-center gap-3 rounded-2xl border border-[#27272A] bg-[#141417] px-3.5 py-2.5">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#27272A] bg-[#1C1C21] font-mono text-[10px] font-semibold text-zinc-200">
                     OCR
@@ -497,18 +595,20 @@ export function VisionTab({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  void nativeBridge.haptic('medium');
-                  onSendToAgent(scan);
-                }}
-                className="flex min-h-[46px] w-full items-center justify-between rounded-full border border-[#27272A] bg-[#141417] px-5 text-sm font-medium text-zinc-100 transition-colors hover:border-zinc-500 hover:bg-[#1C1C21]"
-              >
-                <span className="w-4" aria-hidden="true" />
-                <span>Send to Agent</span>
-                <ArrowRight className="h-4 w-4 text-zinc-300" aria-hidden="true" />
-              </button>
+              {scan && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void nativeBridge.haptic('medium');
+                    onSendToAgent(scan);
+                  }}
+                  className="flex min-h-[46px] w-full items-center justify-between rounded-full border border-[#27272A] bg-[#141417] px-5 text-sm font-medium text-zinc-100 transition-colors hover:border-zinc-500 hover:bg-[#1C1C21]"
+                >
+                  <span className="w-4" aria-hidden="true" />
+                  <span>Send to Agent</span>
+                  <ArrowRight className="h-4 w-4 text-zinc-300" aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
 
@@ -798,6 +898,22 @@ export function VisionTab({
           )}
         </div>
       </section>
+      {/* Offline Camera Permission Prompt Modal */}
+      <ElevatedConfirmModal
+        open={cameraPromptOpen}
+        title="Enable Offline Camera"
+        description="Mirage processes live video frames strictly on-device via WebAssembly. No frames leave your phone."
+        variant="accent"
+        icon={<Camera className="h-9 w-9" strokeWidth={1.85} aria-hidden="true" />}
+        metaLabel="ON-DEVICE VISION PERMISSION"
+        confirmLabel="Enable Camera"
+        cancelLabel="Not Now"
+        onConfirm={() => {
+          setCameraPromptOpen(false);
+          void startLiveCamera();
+        }}
+        onCancel={() => setCameraPromptOpen(false)}
+      />
     </div>
   );
 }

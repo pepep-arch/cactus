@@ -344,12 +344,9 @@ export function runNeedleToolRouter(
   const trimmed = input.trim();
   const lower = trimmed.toLowerCase();
 
-  // 1. Vision JSON context Q&A or extraction
+  // 1. Explicit Vision JSON extraction intents (when a Mirage scan is attached)
   if (attachedVision) {
     const ocrCombined = attachedVision.ocrBlocks.map((b) => b.text).join('\n');
-    const objLabels = attachedVision.objects.map(
-      (o) => `${o.label} (${Math.round(o.confidence * 100)}%)`
-    );
 
     if (/\b(checklist|list|grocer|items|tasks?)\b/.test(lower) && attachedVision.ocrBlocks.length > 0) {
       const lines = ocrCombined
@@ -398,7 +395,7 @@ export function runNeedleToolRouter(
       };
     }
 
-    if (/\b(text|read|ocr|say|written|label)\b/.test(lower)) {
+    if (/\b(text|read|ocr|say|written|label)\b/.test(lower) && !/^(?:draft|send|text|message)\s+\S+/i.test(trimmed)) {
       return {
         toolName: 'vision_qa',
         confidence: 0.92,
@@ -414,25 +411,6 @@ export function runNeedleToolRouter(
         needsCloudFallback: false,
       };
     }
-
-    const isComplexQuestion = /\b(why|explain|compare|suggest|recipe|recommend|diagnose|how should)\b/.test(lower);
-    const conf = isComplexQuestion ? 0.52 : 0.86;
-    return {
-      toolName: 'vision_qa',
-      confidence: conf,
-      arguments: {
-        query: trimmed,
-        sceneSummary: attachedVision.sceneSummary,
-        objectCount: attachedVision.objects.length,
-        objects: objLabels,
-      },
-      replyText: `${attachedVision.sceneSummary} Detected: ${objLabels.join(', ')}.${
-        ocrCombined
-          ? ` Visible text includes: "${ocrCombined.slice(0, 110)}${ocrCombined.length > 110 ? '…' : ''}".`
-          : ''
-      }`,
-      needsCloudFallback: conf < confidenceThreshold,
-    };
   }
 
   // 2. Cross-tab emergency & survival routing (NEVER AI instructions—jumps straight to verified card/chapter!)
@@ -778,7 +756,33 @@ export function runNeedleToolRouter(
     };
   }
 
-  // 10. Low-confidence fallback
+  // 10. General Vision Q&A fallback when a Mirage scan is attached and no explicit device tool matched
+  if (attachedVision) {
+    const ocrCombined = attachedVision.ocrBlocks.map((b) => b.text).join('\n');
+    const objLabels = attachedVision.objects.map(
+      (o) => `${o.label} (${Math.round(o.confidence * 100)}%)`
+    );
+    const isComplexQuestion = /\b(why|explain|compare|suggest|recipe|recommend|diagnose|how should)\b/.test(lower);
+    const conf = isComplexQuestion ? 0.52 : 0.86;
+    return {
+      toolName: 'vision_qa',
+      confidence: conf,
+      arguments: {
+        query: trimmed,
+        sceneSummary: attachedVision.sceneSummary,
+        objectCount: attachedVision.objects.length,
+        objects: objLabels,
+      },
+      replyText: `${attachedVision.sceneSummary} Detected: ${objLabels.join(', ')}.${
+        ocrCombined
+          ? ` Visible text includes: "${ocrCombined.slice(0, 110)}${ocrCombined.length > 110 ? '…' : ''}".`
+          : ''
+      }`,
+      needsCloudFallback: conf < confidenceThreshold,
+    };
+  }
+
+  // 11. Low-confidence fallback
   const confidence = 0.44;
   return {
     toolName: 'local_fallback',

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import NumberFlow from '@number-flow/react';
 import type { EmergencyPlaybook, IceMedicalCard, MedicalReportFile } from '../types';
 import { EMERGENCY_PLAYBOOKS, matchEmergencyIntent } from '../data/emergencyPlaybooks';
 import { SURVIVAL_CHAPTERS, matchSurvivalIntent } from '../data/survivalManual';
@@ -15,6 +16,10 @@ import {
   TextShimmer,
 } from '../components/MotionPrimitives';
 import {
+  CollapsingStepChecklist,
+  TickDial,
+} from '../components/MotionWidgets';
+import {
   Volume2,
   Flashlight,
   Zap,
@@ -22,8 +27,6 @@ import {
   MapPin,
   PhoneCall,
   Search,
-  CheckSquare,
-  Square,
   Mic,
   MicOff,
   Copy,
@@ -39,6 +42,8 @@ import {
   FolderLock,
   Radio,
   ArrowRight,
+  HeartPulse,
+  ShieldAlert,
 } from 'lucide-react';
 
 interface EmergencyTabProps {
@@ -69,8 +74,6 @@ const PUBLIC_EMERGENCY_LINES = [
   { id: 'dial-ambulance', label: 'Ambulance', number: '108' },
   { id: 'dial-fire', label: 'Fire', number: '101' },
 ];
-
-const DIAL_TICKS = Array.from({ length: 36 }, (_, i) => i);
 
 export function EmergencyTab({
   iceCard,
@@ -113,6 +116,7 @@ export function EmergencyTab({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [cprMetronomeOn, setCprMetronomeOn] = useState(false);
   const [cprBeatPhase, setCprBeatPhase] = useState(false);
+  const [cprBeatCount, setCprBeatCount] = useState(0);
 
   const [iceFullScreen, setIceFullScreen] = useState(false);
   const [iceEditing, setIceEditing] = useState(false);
@@ -173,15 +177,22 @@ export function EmergencyTab({
     };
   }, []);
 
-  // Visual pulse synced with 110 BPM CPR metronome (~545ms/beat)
+  // Visual pulse & 30-compression cycle sweep synced with 110 BPM CPR metronome (~545ms/beat)
   useEffect(() => {
     if (!cprMetronomeOn) {
       setCprBeatPhase(false);
+      setCprBeatCount(0);
       return;
     }
     setCprBeatPhase(true);
+    setCprBeatCount(1);
+    let halfTick = 0;
     const id = window.setInterval(() => {
-      setCprBeatPhase((prev) => !prev);
+      halfTick += 1;
+      setCprBeatPhase(halfTick % 2 === 0);
+      if (halfTick % 2 === 0) {
+        setCprBeatCount((prev) => (prev >= 30 ? 1 : prev + 1));
+      }
     }, Math.round(60000 / 110 / 2));
     return () => window.clearInterval(id);
   }, [cprMetronomeOn]);
@@ -544,7 +555,7 @@ export function EmergencyTab({
         aria-label="Instant emergency tools"
         className="grid grid-cols-1 gap-5 lg:grid-cols-[310px_1fr] lg:items-center"
       >
-        {/* Left / Top: Circular 110 BPM CPR Metronome Dial */}
+        {/* Left / Top: Circular 110 BPM CPR Metronome Perimeter Tick-Mark Dial */}
         <div className="flex flex-col items-center justify-center rounded-2xl border border-[#27272A] bg-[#141417]/60 px-5 py-6">
           <button
             type="button"
@@ -555,84 +566,29 @@ export function EmergencyTab({
                 ? 'Stop 110 BPM CPR Metronome'
                 : 'Start 110 BPM CPR Metronome'
             }
-            className="group relative flex h-[184px] w-[184px] items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
+            className="group relative flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
           >
-            <svg
-              viewBox="0 0 200 200"
-              className="h-full w-full"
-              aria-hidden="true"
-            >
-              {/* Outer subtle circular frame */}
-              <circle
-                cx="100"
-                cy="100"
-                r="92"
-                fill="#0D0D10"
-                stroke="#27272A"
-                strokeWidth="2"
-              />
-              {/* 36 Radial Tick Marks matching reference */}
-              {DIAL_TICKS.map((tick) => {
-                const angle = (tick * 10 - 90) * (Math.PI / 180);
-                const isMajor = tick % 3 === 0;
-                const rOuter = 82;
-                const rInner = isMajor ? 70 : 74;
-                const x1 = 100 + rInner * Math.cos(angle);
-                const y1 = 100 + rInner * Math.sin(angle);
-                const x2 = 100 + rOuter * Math.cos(angle);
-                const y2 = 100 + rOuter * Math.sin(angle);
-                const activeHighlight = cprMetronomeOn && tick <= 12;
-                return (
-                  <line
-                    key={tick}
-                    x1={x1}
-                    y1={y1}
-                    x2={x2}
-                    y2={y2}
-                    stroke={
-                      activeHighlight
-                        ? cprBeatPhase
-                          ? '#FB7185'
-                          : '#9F1239'
-                        : isMajor
-                        ? '#52525B'
-                        : '#2E2E35'
-                    }
-                    strokeWidth={isMajor ? 2 : 1.3}
-                    strokeLinecap="round"
-                  />
-                );
-              })}
-              {/* Accent Top-Right Arc */}
-              <path
-                d="M 100 8 A 92 92 0 0 1 192 100"
-                fill="none"
-                stroke={
-                  cprMetronomeOn
-                    ? cprBeatPhase
-                      ? '#F43F5E'
-                      : '#BE123C'
-                    : '#71717A'
-                }
-                strokeWidth="3"
-                strokeLinecap="round"
-              />
-            </svg>
-
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-              <span
-                className={`font-display text-4xl font-bold tracking-tight tabular-nums transition-transform duration-100 ${
-                  cprMetronomeOn && cprBeatPhase
-                    ? 'scale-105 text-rose-400'
-                    : 'scale-100 text-zinc-50'
-                }`}
-              >
-                110
-              </span>
-              <span className="mt-0.5 text-xs font-medium tracking-widest text-zinc-400">
-                BPM
-              </span>
-            </div>
+            <TickDial
+              size={192}
+              ticks={60}
+              tone="emergency"
+              progress={cprMetronomeOn ? Math.max(0.08, cprBeatCount / 30) : 0.28}
+              pulsing={cprMetronomeOn && cprBeatPhase}
+              centerTop={
+                <span className="font-mono text-[10px] font-semibold tracking-widest text-rose-400 uppercase tabular-nums">
+                  {cprMetronomeOn ? `CYCLE ${cprBeatCount}/30` : 'CPR PACE'}
+                </span>
+              }
+              centerMain={
+                <NumberFlow
+                  value={110}
+                  className={`font-display text-4xl font-bold tracking-tight tabular-nums ${
+                    cprMetronomeOn && cprBeatPhase ? 'text-rose-400' : 'text-zinc-50'
+                  }`}
+                />
+              }
+              centerSub="BPM"
+            />
           </button>
 
           <p className="mt-4 text-[11px] font-medium tracking-[0.16em] text-zinc-400 uppercase text-center">
@@ -1153,58 +1109,42 @@ export function EmergencyTab({
                         <span>{expandedPlaybook.callEmergencyNote}</span>
                       </div>
 
-                      <ol className="space-y-2.5">
-                        {expandedPlaybook.steps.map((step, idx) => {
-                          const checked = Boolean(checkedSteps[step.id]);
-                          return (
-                            <li key={step.id}>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setCheckedSteps((prev) => ({
-                                    ...prev,
-                                    [step.id]: !prev[step.id],
-                                  }))
-                                }
-                                className={`flex w-full items-start gap-3 rounded-xl border p-3.5 text-left transition-colors ${
-                                  checked
-                                    ? 'border-[#27272A] bg-[#09090B] opacity-65'
-                                    : step.critical
-                                    ? 'border-rose-900/50 bg-[#1A1113] hover:border-rose-700/60'
-                                    : 'border-[#27272A] bg-[#09090B] hover:border-zinc-600'
-                                }`}
-                              >
-                                <span className="mt-0.5 shrink-0">
-                                  {checked ? (
-                                    <CheckSquare
-                                      className="h-5 w-5 text-rose-400"
-                                      aria-hidden="true"
-                                    />
-                                  ) : (
-                                    <Square
-                                      className="h-5 w-5 text-zinc-500"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </span>
-                                <div className="min-w-0">
-                                  <p
-                                    className={`font-display text-sm font-semibold ${
-                                      checked ? 'line-through text-zinc-500' : 'text-zinc-100'
-                                    }`}
-                                  >
-                                    <span className="tabular-nums">{idx + 1}.</span>{' '}
-                                    {step.instruction}
-                                  </p>
-                                  <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-                                    {step.detail}
-                                  </p>
-                                </div>
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ol>
+                      <CollapsingStepChecklist
+                        groupId={`firstaid-${expandedPlaybook.id}`}
+                        tone="emergency"
+                        title="Protocol Steps"
+                        steps={expandedPlaybook.steps.map((step, idx) => ({
+                          id: step.id,
+                          title: `${idx + 1}. ${step.instruction}`,
+                          detail: step.detail,
+                          critical: step.critical,
+                          icon: step.critical ? (
+                            <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : idx === 0 ? (
+                            <HeartPulse className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <span className="font-mono text-[11px] font-bold tabular-nums">
+                              {idx + 1}
+                            </span>
+                          ),
+                        }))}
+                        completedIds={checkedSteps}
+                        onToggle={(stepId) =>
+                          setCheckedSteps((prev) => ({
+                            ...prev,
+                            [stepId]: !prev[stepId],
+                          }))
+                        }
+                        onReset={() => {
+                          setCheckedSteps((prev) => {
+                            const next = { ...prev };
+                            expandedPlaybook.steps.forEach((s) => {
+                              delete next[s.id];
+                            });
+                            return next;
+                          });
+                        }}
+                      />
 
                       <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4">
                         <h3 className="font-display text-xs font-semibold text-rose-400">
@@ -1224,8 +1164,8 @@ export function EmergencyTab({
         </div>
       )}
 
-      {/* Floating Hands-Free Emergency & Survival Voice Router Mic Button */}
-      <div className="fixed bottom-[92px] right-4 z-30 flex flex-col items-end gap-2">
+      {/* Floating Hands-Free Emergency & Survival Voice Router Mic Button (elevated at bottom-24 to clear bottom nav & ICE Card) */}
+      <div className="fixed bottom-24 right-4 z-30 flex flex-col items-end gap-2">
         {showVoiceDrawer && (
           <div className="w-76 rounded-2xl border border-[#27272A] bg-[#141417] p-3.5 shadow-2xl">
             <div className="flex items-center justify-between">

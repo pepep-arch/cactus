@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { motion } from 'motion/react';
+import NumberFlow from '@number-flow/react';
 import type {
   AgentMessage,
   AppSettings,
@@ -13,7 +14,6 @@ import type {
   TimerItem,
   VisionScanResult,
 } from '../types';
-import { formatDuration } from '../tools/registry';
 import { useVoiceCapture } from '../hooks/useVoiceCapture';
 import { nativeBridge } from '../services/nativeBridge';
 import { AutomationsPanel } from '../components/AutomationsPanel';
@@ -23,6 +23,12 @@ import {
   TextShimmer,
 } from '../components/MotionPrimitives';
 import {
+  AttachmentTileStrip,
+  ElevatedConfirmModal,
+  QuickTimerBuilder,
+  TickDial,
+} from '../components/MotionWidgets';
+import {
   Mic,
   MicOff,
   ArrowUp,
@@ -31,7 +37,6 @@ import {
   CheckSquare,
   Square,
   StickyNote,
-  Timer,
   Play,
   Pause,
   RotateCcw,
@@ -47,6 +52,10 @@ import {
   Check,
   Workflow,
   MessageSquare,
+  PhoneCall,
+  Camera,
+  Smartphone,
+  Hand,
 } from 'lucide-react';
 
 interface AgentTabProps {
@@ -140,6 +149,9 @@ export function AgentTab({
   const [drawerTab, setDrawerTab] = useState<'timers' | 'notes' | 'checklists' | 'records'>('notes');
   const [mobileWorkspaceOpen, setMobileWorkspaceOpen] = useState(false);
   const [isAddNoteOpen, setIsAddNoteOpen] = useState(false);
+  const [isTimerBuilderOpen, setIsTimerBuilderOpen] = useState(false);
+  const [dismissedModalIds, setDismissedModalIds] = useState<Record<string, boolean>>({});
+  const [visionTileProgress, setVisionTileProgress] = useState(100);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -155,6 +167,20 @@ export function AgentTab({
       feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
   }, [messages.length, subTab]);
+
+  // Animate 56x56 attachment tile ring 0 -> 100% whenever a new Vision scan is attached
+  useEffect(() => {
+    if (!attachedVision) {
+      setVisionTileProgress(0);
+      return;
+    }
+    setVisionTileProgress(14);
+    const steps = [38, 66, 89, 100];
+    const timers = steps.map((val, idx) =>
+      window.setTimeout(() => setVisionTileProgress(val), 130 * (idx + 1))
+    );
+    return () => timers.forEach((id) => window.clearTimeout(id));
+  }, [attachedVision]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,6 +203,28 @@ export function AgentTab({
     }
     setInput(prefix);
     inputRef.current?.focus();
+  };
+
+  // Find newest pending Shizuku action to display in the radial-glow ElevatedConfirmModal
+  const activePendingMessage = [...messages]
+    .reverse()
+    .find((m) => m.pendingAction?.status === 'pending' && !dismissedModalIds[m.id]);
+
+  const getPendingActionIcon = (actionType?: string) => {
+    switch (actionType) {
+      case 'place_call':
+        return <PhoneCall className="h-9 w-9" strokeWidth={1.85} aria-hidden="true" />;
+      case 'send_message':
+        return <MessageSquare className="h-9 w-9" strokeWidth={1.85} aria-hidden="true" />;
+      case 'take_screenshot':
+        return <Camera className="h-9 w-9" strokeWidth={1.85} aria-hidden="true" />;
+      case 'launch_app':
+        return <Smartphone className="h-9 w-9" strokeWidth={1.85} aria-hidden="true" />;
+      case 'ui_action':
+        return <Hand className="h-9 w-9" strokeWidth={1.85} aria-hidden="true" />;
+      default:
+        return <ShieldCheck className="h-9 w-9" strokeWidth={1.85} aria-hidden="true" />;
+    }
   };
 
   const getPromptForAssistantMessage = (idx: number): string => {
@@ -262,11 +310,12 @@ export function AgentTab({
           />
         ) : (
           <>
-            {/* Local Pipeline Progress Card (matching reference Screen 01) */}
+            {/* Local Pipeline Progress Card */}
             <div className="rounded-2xl border border-[#27272A] bg-[#141417] px-4 py-3.5">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-zinc-100 tabular-nums">
-                  {completedSteps} of {PIPELINE_STEPS.length} steps done
+                <p className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-100 tabular-nums">
+                  <NumberFlow value={completedSteps} className="font-mono text-sm font-bold text-zinc-50" />
+                  <span>of {PIPELINE_STEPS.length} steps done</span>
                 </p>
                 <div className="flex items-center gap-2 text-[11px] text-zinc-400">
                   <span className="font-mono tabular-nums">
@@ -341,59 +390,82 @@ export function AgentTab({
               </button>
             </div>
 
-            {/* Active Timers Strip */}
+            {/* Active Countdown Timer Dials */}
             {timers.length > 0 && (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {timers.map((timer) => (
-                  <div
-                    key={timer.id}
-                    className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 ${
-                      timer.status === 'done'
-                        ? 'border-emerald-500/40 bg-[#121916]'
-                        : 'border-[#27272A] bg-[#141417]'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs text-zinc-400">
-                        <Timer className="h-3.5 w-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
-                        <span className="truncate">{timer.label}</span>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {timers.map((timer) => {
+                  const total = Math.max(1, timer.durationSec);
+                  const remaining = Math.max(0, timer.remainingSec);
+                  const progress = timer.status === 'done' ? 1 : remaining / total;
+                  const mins = Math.floor(remaining / 60);
+                  const secs = remaining % 60;
+
+                  return (
+                    <div
+                      key={timer.id}
+                      className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 ${
+                        timer.status === 'done'
+                          ? 'border-emerald-500/40 bg-[#121916]'
+                          : 'border-[#27272A] bg-[#141417]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <TickDial
+                          size={96}
+                          ticks={40}
+                          progress={progress}
+                          pulsing={timer.status === 'running' && remaining <= 10 && remaining > 0}
+                          centerMain={
+                            <span className="inline-flex items-center font-mono text-sm font-bold text-zinc-50 tabular-nums">
+                              <NumberFlow value={mins} format={{ minimumIntegerDigits: 2 }} />
+                              <span>:</span>
+                              <NumberFlow value={secs} format={{ minimumIntegerDigits: 2 }} />
+                            </span>
+                          }
+                          centerSub={timer.status === 'done' ? 'DONE' : timer.status}
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate font-display text-sm font-semibold text-zinc-100">
+                            {timer.label}
+                          </p>
+                          <p className="mt-0.5 font-mono text-[11px] text-zinc-400 tabular-nums">
+                            {Math.round(total / 60)}m total · Offline chime
+                          </p>
+                        </div>
                       </div>
-                      <p className="mt-0.5 font-mono text-xl font-semibold text-zinc-50 tabular-nums">
-                        {timer.status === 'done' ? '00:00 · Done' : formatDuration(timer.remainingSec)}
-                      </p>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onToggleTimer(timer.id)}
+                          aria-label={timer.status === 'running' ? `Pause ${timer.label}` : `Start ${timer.label}`}
+                          className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] text-zinc-200 hover:border-zinc-500"
+                        >
+                          {timer.status === 'running' ? (
+                            <Pause className="h-4 w-4" />
+                          ) : (
+                            <Play className="h-4 w-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onResetTimer(timer.id)}
+                          aria-label={`Reset ${timer.label}`}
+                          className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] text-zinc-400 hover:text-zinc-100"
+                        >
+                          <RotateCcw className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteTimer(timer.id)}
+                          aria-label={`Delete ${timer.label}`}
+                          className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-zinc-500 hover:bg-[#1C1C21] hover:text-zinc-200"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onToggleTimer(timer.id)}
-                        aria-label={timer.status === 'running' ? `Pause ${timer.label}` : `Start ${timer.label}`}
-                        className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] text-zinc-200 hover:border-zinc-500"
-                      >
-                        {timer.status === 'running' ? (
-                          <Pause className="h-4 w-4" />
-                        ) : (
-                          <Play className="h-4 w-4" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onResetTimer(timer.id)}
-                        aria-label={`Reset ${timer.label}`}
-                        className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] text-zinc-400 hover:text-zinc-100"
-                      >
-                        <RotateCcw className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteTimer(timer.id)}
-                        aria-label={`Delete ${timer.label}`}
-                        className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-zinc-500 hover:bg-[#1C1C21] hover:text-zinc-200"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -438,19 +510,21 @@ export function AgentTab({
                           </p>
 
                           {msg.pendingAction.status === 'pending' ? (
-                            <div className="mt-3 flex items-center gap-2">
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => onConfirmPhoneAction(msg.id)}
-                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 text-xs font-semibold text-[#09090B] hover:bg-white"
+                                onClick={() => {
+                                  setDismissedModalIds((prev) => ({ ...prev, [msg.id]: false }));
+                                }}
+                                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-zinc-100 px-3.5 text-xs font-semibold text-[#09090B] hover:bg-white"
                               >
-                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Confirm</span>
+                                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Review &amp; Confirm</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => onCancelPhoneAction(msg.id)}
-                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#141417] px-3.5 text-xs font-medium text-zinc-300 hover:border-zinc-500 hover:text-white"
+                                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[#27272A] bg-[#141417] px-3.5 text-xs font-medium text-zinc-300 hover:border-zinc-500 hover:text-white"
                               >
                                 <X className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>Cancel</span>
@@ -660,37 +734,32 @@ export function AgentTab({
               <div ref={feedEndRef} />
             </div>
 
-            {/* Composer Deck (Attached Vision Thumbnail + Quick Actions + Pill Input) */}
+            {/* Composer Deck (56x56 Attachment Tile Strip + Quick Actions + Pill Input) */}
             <div className="rounded-2xl border border-[#27272A] bg-[#141417] p-3.5">
-              {/* Attached Vision Context Preview (matching reference thumbnail strip) */}
+              {/* Animated 56x56 Attachment Tile Strip above Prompt Bar */}
               {attachedVision && (
                 <div className="mb-3 border-b border-[#27272A] pb-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={attachedVision.imageUrl}
-                        alt="Attached Mirage vision scan"
-                        referrerPolicy="no-referrer"
-                        className="h-14 w-14 rounded-xl border border-[#27272A] object-cover shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-                          <ScanEye className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-                          <span>Mirage Vision Attached</span>
-                        </div>
-                        <p className="mt-0.5 text-xs text-zinc-400 line-clamp-2">
-                          {attachedVision.sceneSummary}
-                        </p>
+                  <div className="flex items-center gap-3">
+                    <AttachmentTileStrip
+                      items={[
+                        {
+                          id: attachedVision.id,
+                          src: attachedVision.imageUrl,
+                          alt: 'Attached Mirage vision scan',
+                          progress: visionTileProgress,
+                        },
+                      ]}
+                      onDismiss={() => onDismissVision()}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+                        <ScanEye className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+                        <span>Mirage Vision Attached</span>
                       </div>
+                      <p className="mt-0.5 text-xs text-zinc-400 line-clamp-2">
+                        {attachedVision.sceneSummary}
+                      </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={onDismissVision}
-                      aria-label="Remove attached vision scan"
-                      className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-zinc-500 hover:bg-[#1C1C21] hover:text-zinc-100 shrink-0"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
                   </div>
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {['Create checklist from scan', 'Log receipt expense', 'Read all OCR text'].map(
@@ -718,6 +787,21 @@ export function AgentTab({
                 }
               />
 
+              {/* Quick Countdown Timer Builder (Rolling NumberFlow + Presets + Shake Validation) */}
+              {isTimerBuilderOpen && (
+                <div className="mb-3">
+                  <QuickTimerBuilder
+                    onStartTimer={(minutes, timerLabel) =>
+                      onSendPrompt(
+                        `Set timer for ${minutes} minutes for ${timerLabel}`,
+                        'local-needle3'
+                      )
+                    }
+                    onClose={() => setIsTimerBuilderOpen(false)}
+                  />
+                </div>
+              )}
+
               {/* Quick Actions */}
               <div className="flex items-center gap-1.5 overflow-x-auto pb-2.5">
                 {QUICK_ACTIONS.map((chip) => {
@@ -731,12 +815,33 @@ export function AgentTab({
                         type="button"
                         onClick={() => {
                           void nativeBridge.haptic('light');
+                          setIsTimerBuilderOpen(false);
                           setIsAddNoteOpen(true);
                         }}
                         className="min-h-[34px] rounded-full border border-[#27272A] bg-[#09090B] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:text-zinc-50 whitespace-nowrap shrink-0"
                       >
                         {chip.label}
                       </motion.button>
+                    );
+                  }
+                  if (chip.label === 'Set Timer') {
+                    return (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        onClick={() => {
+                          void nativeBridge.haptic('light');
+                          setIsAddNoteOpen(false);
+                          setIsTimerBuilderOpen((v) => !v);
+                        }}
+                        className={`min-h-[34px] rounded-full border px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          isTimerBuilderOpen
+                            ? 'border-zinc-300 bg-[#222227] text-white'
+                            : 'border-[#27272A] bg-[#09090B] text-zinc-300 hover:border-zinc-500 hover:text-zinc-50'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
                     );
                   }
                   return (
@@ -985,36 +1090,117 @@ export function AgentTab({
               ))
             ))}
 
-          {drawerTab === 'timers' &&
-            (timers.length === 0 ? (
-              <p className="py-8 text-center text-xs text-zinc-500">
-                No active timers. Try "Set timer for 2 minutes".
-              </p>
-            ) : (
-              timers.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex items-center justify-between rounded-xl border border-[#27272A] bg-[#09090B] p-3"
-                >
-                  <div>
-                    <p className="text-xs font-medium text-zinc-200">{t.label}</p>
-                    <p className="font-mono text-base font-bold text-zinc-50 tabular-nums">
-                      {formatDuration(t.remainingSec)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onToggleTimer(t.id)}
-                    aria-label={t.status === 'running' ? `Pause ${t.label}` : `Resume ${t.label}`}
-                    className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[#27272A] bg-[#141417] text-zinc-200 hover:border-zinc-500"
-                  >
-                    {t.status === 'running' ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                  </button>
-                </div>
-              ))
-            ))}
+          {drawerTab === 'timers' && (
+            <div className="space-y-3">
+              <QuickTimerBuilder
+                onStartTimer={(minutes, timerLabel) =>
+                  onSendPrompt(
+                    `Set timer for ${minutes} minutes for ${timerLabel}`,
+                    'local-needle3'
+                  )
+                }
+              />
+              {timers.length === 0 ? (
+                <p className="py-4 text-center text-xs text-zinc-500">
+                  No active countdowns yet. Pick a preset above to start one offline.
+                </p>
+              ) : (
+                timers.map((t) => {
+                  const total = Math.max(1, t.durationSec);
+                  const remaining = Math.max(0, t.remainingSec);
+                  const mins = Math.floor(remaining / 60);
+                  const secs = remaining % 60;
+                  return (
+                    <div
+                      key={t.id}
+                      className="flex flex-col items-center gap-3 rounded-xl border border-[#27272A] bg-[#09090B] p-4"
+                    >
+                      <TickDial
+                        size={148}
+                        ticks={60}
+                        progress={t.status === 'done' ? 1 : remaining / total}
+                        pulsing={t.status === 'running' && remaining <= 10 && remaining > 0}
+                        centerMain={
+                          <span className="inline-flex items-center font-mono text-xl font-bold text-zinc-50 tabular-nums">
+                            <NumberFlow value={mins} format={{ minimumIntegerDigits: 2 }} />
+                            <span>:</span>
+                            <NumberFlow value={secs} format={{ minimumIntegerDigits: 2 }} />
+                          </span>
+                        }
+                        centerSub={t.label}
+                      />
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onToggleTimer(t.id)}
+                          aria-label={t.status === 'running' ? `Pause ${t.label}` : `Resume ${t.label}`}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-zinc-100 px-4 text-xs font-semibold text-[#09090B] hover:bg-white"
+                        >
+                          {t.status === 'running' ? (
+                            <>
+                              <Pause className="h-3.5 w-3.5" />
+                              <span>Pause</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3.5 w-3.5" />
+                              <span>Start</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onResetTimer(t.id)}
+                          aria-label={`Reset ${t.label}`}
+                          className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-full border border-[#27272A] bg-[#141417] text-zinc-300 hover:border-zinc-500"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteTimer(t.id)}
+                          aria-label={`Delete ${t.label}`}
+                          className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-full border border-[#27272A] bg-[#141417] text-zinc-500 hover:text-zinc-200"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
         </div>
       </aside>
+
+      {/* Shizuku Elevated Action Confirmation Modal (Radial Glow + Bobbing Icon + Pill Footer) */}
+      <ElevatedConfirmModal
+        open={Boolean(activePendingMessage?.pendingAction)}
+        title={activePendingMessage?.pendingAction?.title ?? 'Confirm Elevated Action'}
+        description={
+          activePendingMessage?.pendingAction?.description ??
+          'Review this elevated Shizuku phone-control action before execution.'
+        }
+        variant={
+          activePendingMessage?.pendingAction?.actionType === 'place_call' ||
+          activePendingMessage?.pendingAction?.actionType === 'send_message'
+            ? 'crimson'
+            : 'accent'
+        }
+        icon={getPendingActionIcon(activePendingMessage?.pendingAction?.actionType)}
+        metaLabel="SHIZUKU ELEVATED ACTION"
+        confirmLabel="Confirm"
+        cancelLabel="Cancel"
+        onConfirm={() => {
+          if (!activePendingMessage) return;
+          onConfirmPhoneAction(activePendingMessage.id);
+        }}
+        onCancel={() => {
+          if (!activePendingMessage) return;
+          onCancelPhoneAction(activePendingMessage.id);
+        }}
+      />
     </div>
   );
 }
