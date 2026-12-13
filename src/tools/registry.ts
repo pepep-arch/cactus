@@ -450,7 +450,7 @@ export function runNeedleToolRouter(
     };
   }
 
-  if (/\b(what can you do|help me|your capabilities|how do you work|commands|features)\b/.test(lower)) {
+  if (/\b(what\s+(?:all\s+)?can\s+(?:you|u)\s+do|wht\s+can\s+(?:you|u)\s+do|help\s+me|your\s+capabilities|how\s+do\s+(?:you|u)\s+work|commands|features)\b/.test(lower)) {
     return {
       toolName: 'chat_reply',
       confidence: 0.97,
@@ -467,6 +467,131 @@ export function runNeedleToolRouter(
       confidence: 0.96,
       arguments: { query: trimmed },
       replyText: 'Opening your offline Memories summary.',
+      needsCloudFallback: false,
+    };
+  }
+
+  // 1b-news. Live News Fetch via Termux bridge (RSS, zero API key)
+  if (/\b(latest\s+news|fetch\s+news|get\s+news|news\s+about|news\s+on|headlines|today'?s\s+news|tech\s+news|india\s+news|market\s+news|ai\s+news)\b/i.test(trimmed) || /^news\b/i.test(trimmed)) {
+    const topicMatch = trimmed.match(/(?:news\s+(?:about|on|for)|headlines\s+(?:about|on|for))\s+(.+)$/i);
+    let topic = topicMatch ? topicMatch[1].trim() : '';
+    if (!topic) {
+      if (/\b(tech|ai|technology)\b/i.test(lower)) topic = 'technology AI';
+      else if (/\b(market|stock|nifty|sensex|finance)\b/i.test(lower)) topic = 'India stock market';
+      else if (/\b(india|tamil\s*nadu|chennai|coimbatore)\b/i.test(lower)) topic = 'India';
+      else topic = 'India top news';
+    }
+    return {
+      toolName: 'fetch_news',
+      confidence: 0.95,
+      arguments: { topic },
+      replyText: `Fetching live headlines for "${topic}" via Termux bridge…`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // 1b-web. Webpage fetch / summarize via Termux bridge
+  const urlMatch = trimmed.match(/https?:\/\/[^\s]+/i);
+  if (urlMatch && /\b(read|fetch|summarize|summary|open|check|get)\b/i.test(lower)) {
+    return {
+      toolName: 'fetch_web',
+      confidence: 0.94,
+      arguments: { url: urlMatch[0], prompt: trimmed },
+      replyText: `Fetching ${urlMatch[0]} via Termux bridge…`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // 1b-extra-device. Notifications & Volume
+  if (/\b(read|check|show|list)\s+(?:my\s+)?notifications?\b/i.test(lower)) {
+    return {
+      toolName: 'device_control',
+      confidence: 0.94,
+      arguments: { action: 'read_notifications' },
+      replyText: 'Reading active Android notifications via Shizuku bridge.',
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: 'Read Notifications',
+        description: 'Fetch active Android notification titles via Shizuku.',
+        isSafeAction: true,
+      },
+    };
+  }
+
+  if (/\b(volume\s+up|increase\s+volume|louder)\b/i.test(lower)) {
+    return {
+      toolName: 'device_control',
+      confidence: 0.94,
+      arguments: { action: 'volume_up' },
+      replyText: 'Increasing media volume via Shizuku bridge.',
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: 'Volume Up',
+        description: 'Raise Android media volume via Shizuku.',
+        isSafeAction: true,
+      },
+    };
+  }
+
+  if (/\b(volume\s+down|decrease\s+volume|lower\s+volume|quieter)\b/i.test(lower)) {
+    return {
+      toolName: 'device_control',
+      confidence: 0.94,
+      arguments: { action: 'volume_down' },
+      replyText: 'Lowering media volume via Shizuku bridge.',
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: 'Volume Down',
+        description: 'Lower Android media volume via Shizuku.',
+        isSafeAction: true,
+      },
+    };
+  }
+
+  if (/\b(mute\s+volume|mute\s+phone|silent\s+mode)\b/i.test(lower)) {
+    return {
+      toolName: 'device_control',
+      confidence: 0.94,
+      arguments: { action: 'volume_mute' },
+      replyText: 'Muting media volume via Shizuku bridge.',
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: 'Mute Volume',
+        description: 'Mute Android media volume via Shizuku.',
+        isSafeAction: true,
+      },
+    };
+  }
+
+  // 1b-multistep. Complex multi-step phone goal
+  if (
+    /^(?:open|launch|go\s+to)\s+[a-z0-9\s]+\s+(?:and|then|to)\s+.+$/i.test(trimmed) ||
+    /^(?:automate|do\s+on\s+phone|run\s+steps?)\s*:?\s+.+$/i.test(trimmed)
+  ) {
+    return {
+      toolName: 'multi_step_agent',
+      confidence: 0.92,
+      arguments: { goal: trimmed },
+      replyText: `Planning multi-step Android execution for: "${trimmed}"`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // Guard blank "Remember that" chip tap
+  if (/^(?:remember\s*(?:that)?|save\s+(?:to\s+)?memor(?:y|ies)|keep\s+in\s+mind)\s*:?\s*$/i.test(trimmed)) {
+    return {
+      toolName: 'chat_reply',
+      confidence: 0.96,
+      arguments: { intent: 'memory_prompt' },
+      replyText: 'What would you like me to remember? Example: "Remember that my blood group is AB-."',
       needsCloudFallback: false,
     };
   }

@@ -298,6 +298,123 @@ export const shizukuBridge = {
     };
   },
 
+  async getUiTree(config: BridgeConfig): Promise<{
+    ok: boolean;
+    nodes: Array<{ text: string; desc?: string; cls?: string; x: number; y: number; clickable?: boolean }>;
+    summary: string;
+  }> {
+    const check = validateBridgeUrl(config.url);
+    if (!check.valid) return { ok: false, nodes: [], summary: check.error || 'Invalid bridge URL.' };
+    try {
+      const res = await fetchWithTimeout(
+        `${check.normalized}/action/ui_tree`,
+        { method: 'POST', headers: buildHeaders(config.secretToken), body: '{}' },
+        4500
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          nodes?: Array<{ text: string; desc?: string; cls?: string; x: number; y: number; clickable?: boolean }>;
+          summary?: string;
+        };
+        return {
+          ok: data.ok !== false,
+          nodes: Array.isArray(data.nodes) ? data.nodes : [],
+          summary: data.summary || `Read ${data.nodes?.length ?? 0} UI elements.`,
+        };
+      }
+    } catch {
+      // Offline
+    }
+    return {
+      ok: false,
+      nodes: [],
+      summary: `Bridge offline at ${check.normalized} — could not inspect Android UI tree.`,
+    };
+  },
+
+  async fetchNews(
+    config: BridgeConfig,
+    topic: string
+  ): Promise<{
+    ok: boolean;
+    items: Array<{ title: string; source?: string; link?: string; pubDate?: string }>;
+    summary: string;
+  }> {
+    const check = validateBridgeUrl(config.url);
+    if (!check.valid) return { ok: false, items: [], summary: check.error || 'Invalid bridge URL.' };
+    try {
+      const res = await fetchWithTimeout(
+        `${check.normalized}/action/news`,
+        {
+          method: 'POST',
+          headers: buildHeaders(config.secretToken),
+          body: JSON.stringify({ topic: topic || 'top' }),
+        },
+        6500
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          items?: Array<{ title: string; source?: string; link?: string; pubDate?: string }>;
+          summary?: string;
+        };
+        return {
+          ok: data.ok !== false,
+          items: Array.isArray(data.items) ? data.items : [],
+          summary: data.summary || `Fetched ${data.items?.length ?? 0} headlines.`,
+        };
+      }
+    } catch {
+      // Offline
+    }
+    return {
+      ok: false,
+      items: [],
+      summary: `Bridge offline at ${check.normalized} — start bridge.py in Termux to fetch live news.`,
+    };
+  },
+
+  async fetchWeb(
+    config: BridgeConfig,
+    url: string
+  ): Promise<{ ok: boolean; title?: string; text: string; summary: string }> {
+    const check = validateBridgeUrl(config.url);
+    if (!check.valid) return { ok: false, text: '', summary: check.error || 'Invalid bridge URL.' };
+    try {
+      const res = await fetchWithTimeout(
+        `${check.normalized}/action/fetch`,
+        {
+          method: 'POST',
+          headers: buildHeaders(config.secretToken),
+          body: JSON.stringify({ url }),
+        },
+        7500
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          title?: string;
+          text?: string;
+          summary?: string;
+        };
+        return {
+          ok: data.ok !== false,
+          title: data.title,
+          text: data.text || '',
+          summary: data.summary || `Fetched ${url}`,
+        };
+      }
+    } catch {
+      // Offline
+    }
+    return {
+      ok: false,
+      text: '',
+      summary: `Bridge offline at ${check.normalized} — start bridge.py in Termux to fetch webpages.`,
+    };
+  },
+
   async deviceControl(
     config: BridgeConfig,
     action: string

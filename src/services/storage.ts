@@ -26,7 +26,7 @@ export const DEFAULT_USER_PROFILE: UserProfile = {
   accent: 'emerald',
   emergencyNumber: '112',
   customInstructions: '',
-  quickActions: ['Add Note', 'Set Timer', 'Screenshot', 'Toggle DND', 'Battery', 'Remember'],
+  quickActions: ['Add Note', 'Set Timer', 'News', 'Screenshot', 'Toggle DND', 'Battery', 'Remember'],
   autoSaveMemories: true,
   onboardingCompleted: false,
 };
@@ -45,6 +45,8 @@ export const DEFAULT_ICE_CARD: IceMedicalCard = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   hybridCloudEnabled: false,
+  cloudApiKey: '',
+  cloudModel: 'gemini-2.5-flash',
   confidenceThreshold: 0.65,
   bridge: {
     url: 'http://127.0.0.1:8787',

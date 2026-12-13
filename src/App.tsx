@@ -27,6 +27,7 @@ import { cactusClient } from './services/cactusClient';
 import { offlineStorage } from './services/storage';
 import { offlineAudio } from './services/audioAlerts';
 import { shizukuBridge } from './services/shizukuBridge';
+import { cloudFallback } from './services/cloudFallback';
 import { buildBackupCsv, buildBackupJsonBundle } from './utils/archiveExport';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { TopStatusBar } from './components/TopStatusBar';
@@ -732,7 +733,156 @@ export default function App() {
           window.setTimeout(() => {
             setActiveTab(targetTab);
           }, 420);
+        } else if (res.toolName === 'fetch_news') {
+          const topic = String(res.arguments.topic || 'India top news');
+          const newsRes = await shizukuBridge.fetchNews(settings.bridge, topic);
+          if (!newsRes.ok || newsRes.items.length === 0) {
+            finalReply = newsRes.summary;
+          } else {
+            const headlinesList = newsRes.items
+              .slice(0, 8)
+              .map((item, idx) => `${idx + 1}. ${item.title}${item.source ? ` — ${item.source}` : ''}`)
+              .join('\n');
+            if (settings.hybridCloudEnabled && settings.cloudApiKey?.trim()) {
+              const sum = await cloudFallback.chat({
+                apiKey: settings.cloudApiKey,
+                model: settings.cloudModel || 'gemini-2.5-flash',
+                prompt: `Give a crisp 5-bullet briefing of these "${topic}" headlines for a phone screen.`,
+                memorySummary: memorySummary || undefined,
+                webContext: headlinesList,
+              });
+              finalReply = sum.ok ? sum.text : `Live headlines (${topic}):\n${headlinesList}`;
+            } else {
+              finalReply = `Live headlines (${topic}):\n${headlinesList}`;
+            }
+          }
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: newsRes.ok ? 'executed' : 'fallback',
+            arguments: res.arguments,
+            resultSummary: newsRes.summary,
+          });
+        } else if (res.toolName === 'fetch_web') {
+          const targetUrl = String(res.arguments.url || '');
+          const webRes = await shizukuBridge.fetchWeb(settings.bridge, targetUrl);
+          if (!webRes.ok || !webRes.text) {
+            finalReply = webRes.summary;
+          } else if (settings.hybridCloudEnabled && settings.cloudApiKey?.trim()) {
+            const sum = await cloudFallback.chat({
+              apiKey: settings.cloudApiKey,
+              model: settings.cloudModel || 'gemini-2.5-flash',
+              prompt: text,
+              memorySummary: memorySummary || undefined,
+              webContext: `${webRes.title ? webRes.title + '\n' : ''}${webRes.text}`,
+            });
+            finalReply = sum.ok ? sum.text : `${webRes.title || targetUrl}\n\n${webRes.text.slice(0, 900)}`;
+          } else {
+            finalReply = `${webRes.title || targetUrl}\n\n${webRes.text.slice(0, 900)}`;
+          }
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: webRes.ok ? 'executed' : 'fallback',
+            arguments: res.arguments,
+            resultSummary: webRes.summary,
+          });
+        } else if (res.toolName === 'multi_step_agent') {
+          const goal = String(res.arguments.goal || text);
+          const bridgeHealth = await shizukuBridge.testConnection(settings.bridge);
+          if (!bridgeHealth.connected) {
+            finalReply = `Multi-step automation needs your local Termux/Shizuku bridge running at ${settings.bridge.url}. Start bridge.py in Termux and retry.`;
+          } else if (!settings.hybridCloudEnabled || !settings.cloudApiKey?.trim()) {
+            finalReply =
+              'Multi-step dynamic phone planning requires the optional Gemini API fallback key in System → Optional Cloud Fallback. For 100% offline chains, use the Auto tab workflows.';
+          } else {
+            const stepLog: string[] = [];
+            const maxSteps = 5;
+            for (let step = 1; step <= maxSteps; step += 1) {
+              const tree = await shizukuBridge.getUiTree(settings.bridge);
+              const plan = await cloudFallback.planNextPhoneStep({
+                apiKey: settings.cloudApiKey,
+                model: settings.cloudModel || 'gemini-2.5-flash',
+                goal,
+                stepNumber: step,
+                maxSteps,
+                history: stepLog,
+                uiNodes: tree.nodes,
+              });
+              if (plan.action === 'done') {
+                stepLog.push(`✓ Done: ${plan.summary || plan.reason}`);
+                break;
+              }
+              if (plan.action === 'ask_user') {
+                stepLog.push(`⏸ Paused for safety: ${plan.reason}`);
+                break;
+              }
+              if (plan.action === 'launch_app' && plan.appName) {
+                const r = await shizukuBridge.executePhoneAction(settings.bridge, 'launch_app', { appName: plan.appName });
+                stepLog.push(`${step}. Launch ${plan.appName} → ${r.summary}`);
+              } else if (plan.action === 'tap' && typeof plan.x === 'number' && typeof plan.y === 'number') {
+                const r = await shizukuBridge.executePhoneAction(settings.bridge, 'ui_action', { operation: 'tap', x: plan.x, y: plan.y });
+                stepLog.push(`${step}. Tap (${plan.x},${plan.y}) [${plan.reason}] → ${r.summary}`);
+              } else if (plan.action === 'type_text' && plan.text) {
+                const r = await shizukuBridge.executePhoneAction(settings.bridge, 'ui_action', { operation: 'type_text', text: plan.text });
+                stepLog.push(`${step}. Type "${plan.text}" → ${r.summary}`);
+              } else if (plan.action === 'swipe') {
+                const r = await shizukuBridge.executePhoneAction(settings.bridge, 'ui_action', {
+                  operation: 'swipe',
+                  x1: plan.x1 ?? 540,
+                  y1: plan.y1 ?? 1600,
+                  x2: plan.x2 ?? 540,
+                  y2: plan.y2 ?? 600,
+                });
+                stepLog.push(`${step}. Swipe [${plan.reason}] → ${r.summary}`);
+              } else if (plan.action === 'press_key' && plan.key) {
+                const r = await shizukuBridge.executePhoneAction(settings.bridge, 'ui_action', { operation: 'press_key', key: plan.key });
+                stepLog.push(`${step}. Key ${plan.key} → ${r.summary}`);
+              } else if (plan.action === 'open_url' && plan.url) {
+                const r = await shizukuBridge.executePhoneAction(settings.bridge, 'ui_action', { operation: 'open_url', url: plan.url });
+                stepLog.push(`${step}. Open URL → ${r.summary}`);
+              } else if (plan.action === 'device_control' && plan.deviceAction) {
+                const r = await shizukuBridge.deviceControl(settings.bridge, plan.deviceAction);
+                stepLog.push(`${step}. Device ${plan.deviceAction} → ${r.summary}`);
+              } else if (plan.action === 'wait') {
+                await new Promise((r) => setTimeout(r, 900));
+                stepLog.push(`${step}. Waited for screen update.`);
+              }
+              await new Promise((r) => setTimeout(r, 750));
+            }
+            finalReply = `Multi-step execution log:\n${stepLog.join('\n')}`;
+          }
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: 'executed',
+            arguments: res.arguments,
+            resultSummary: finalReply.slice(0, 120),
+          });
         } else {
+          if (res.needsCloudFallback && settings.hybridCloudEnabled && settings.cloudApiKey?.trim()) {
+            const cloudRes = await cloudFallback.chat({
+              apiKey: settings.cloudApiKey,
+              model: settings.cloudModel || 'gemini-2.5-flash',
+              prompt: text,
+              memorySummary: memorySummary || undefined,
+              recentMessages: messages,
+            });
+            if (cloudRes.ok) {
+              finalReply = cloudRes.text;
+            } else {
+              finalReply = `${res.replyText}\n\n(Cloud fallback error: ${cloudRes.error})`;
+            }
+          }
           appendToolLog({
             prompt: text,
             toolName: res.toolName,
@@ -741,7 +891,7 @@ export default function App() {
             engine: res.engine,
             status: res.needsCloudFallback ? 'fallback' : 'executed',
             arguments: res.arguments,
-            resultSummary: res.replyText.slice(0, 120),
+            resultSummary: finalReply.slice(0, 120),
           });
         }
 

@@ -76,6 +76,13 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
+      - name: Apply Cactus Field Android Launcher Icon
+        run: |
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          for dir in android/app/src/main/res/mipmap-*; do
+            [ -d "$dir" ] && cp public/pwa-512x512.png "$dir/ic_launcher.png" && cp public/pwa-512x512.png "$dir/ic_launcher_round.png" && cp public/pwa-512x512.png "$dir/ic_launcher_foreground.png"
+          done
+
           ./gradlew assembleDebug
 
       - name: Upload APK Artifact

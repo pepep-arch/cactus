@@ -75,6 +75,7 @@ const QUICK_ACTION_PROMPTS: Record<string, string> = {
   'Add Note': 'Add note: ',
   'Set Timer': 'Set a timer for 5 minutes',
   Screenshot: 'Take a screenshot',
+  'News': 'Latest India and tech news',
   'Toggle DND': 'Turn on Do Not Disturb',
   Battery: 'Check battery status',
   Remember: 'Remember that ',
@@ -175,13 +176,13 @@ export const AgentTab: React.FC<AgentTabProps> = ({
 
   return (
     <div className="max-w-2xl mx-auto px-4 pt-3 pb-28 min-h-[calc(100dvh-56px)] flex flex-col">
-      {/* Compact Top Bar: Segmented Control + Memories + Vault */}
-      <div className="flex items-center justify-between gap-2 mb-3">
-        <div className="inline-flex p-1 rounded-xl bg-zinc-900 border border-zinc-800/90">
+      {/* Compact Top Bar: fits 360px phone screens cleanly without right-edge clipping */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 mb-3">
+        <div className="inline-flex p-0.5 rounded-xl bg-zinc-900 border border-zinc-800/90">
           <button
             type="button"
             onClick={() => setSubTab('assistant')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
               subTab === 'assistant'
                 ? 'bg-zinc-800 text-zinc-50'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -192,13 +193,13 @@ export const AgentTab: React.FC<AgentTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('automations')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors ${
               subTab === 'automations'
                 ? 'bg-zinc-800 text-zinc-50'
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            Automations
+            Auto
           </button>
         </div>
 
@@ -206,12 +207,12 @@ export const AgentTab: React.FC<AgentTabProps> = ({
           <button
             type="button"
             onClick={onOpenMemories}
-            className="px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-emerald-300 flex items-center gap-1.5 transition-colors"
+            className="px-2 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-emerald-300 flex items-center gap-1 transition-colors"
           >
             <Brain className="w-3.5 h-3.5" />
             <span>Memories</span>
             {memoriesCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-md bg-emerald-500/20 text-[10px] font-bold">
+              <span className="px-1 rounded bg-emerald-500/20 text-[10px] font-bold">
                 {memoriesCount}
               </span>
             )}
@@ -220,7 +221,7 @@ export const AgentTab: React.FC<AgentTabProps> = ({
           <button
             type="button"
             onClick={() => setVaultOpen(true)}
-            className="px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-300 flex items-center gap-1.5 transition-colors"
+            className="px-2 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-300 flex items-center gap-1 transition-colors"
           >
             <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
             <span>Vault</span>

@@ -1,3 +1,4 @@
+import { cloudFallback } from '../services/cloudFallback';
 import React, { useRef, useState } from 'react';
 import {
   Check,
@@ -7,6 +8,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Sparkles,
   Smartphone,
   Upload,
 } from 'lucide-react';
@@ -74,6 +76,8 @@ export const SystemTab: React.FC<SystemTabProps> = ({
 }) => {
   const [verifying, setVerifying] = useState(false);
   const [testingBridge, setTestingBridge] = useState(false);
+  const [testingCloud, setTestingCloud] = useState(false);
+  const [cloudTestMsg, setCloudTestMsg] = useState<string | null>(null);
   const [syncingTg, setSyncingTg] = useState(false);
   const [importFeedback, setImportFeedback] = useState<{ ok: boolean; message: string } | null>(
     null
@@ -299,6 +303,90 @@ export const SystemTab: React.FC<SystemTabProps> = ({
             {testingBridge ? 'Testing…' : 'Test Connection'}
           </button>
           {bridgeMessage && <p className="text-[11px] text-zinc-400 flex-1">{bridgeMessage}</p>}
+        </div>
+      </section>
+
+      {/* 2b. Optional Cloud Fallback (Gemini API) */}
+      <section className="p-4 rounded-2xl bg-zinc-900/75 border border-zinc-800 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-amber-400" />
+            <h2 className="text-sm font-bold text-zinc-100">Optional Cloud Fallback (Gemini API)</h2>
+          </div>
+          <label className="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.hybridCloudEnabled}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  hybridCloudEnabled: e.target.checked,
+                })
+              }
+              className="accent-emerald-500"
+            />
+            Enabled
+          </label>
+        </div>
+
+        <p className="text-[11px] text-zinc-400 leading-relaxed">
+          Offline tools and Emergency stay 100% local. When online with a key, Cactus Field uses
+          Gemini Flash only as a fallback for open-ended chat, news summaries, and multi-step
+          Android UI planning. Stored only on your phone.
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="text-[11px] text-zinc-400 block mb-1">Gemini API Key</label>
+            <input
+              type="password"
+              value={settings.cloudApiKey || ''}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  cloudApiKey: e.target.value,
+                })
+              }
+              placeholder="AIzaSy..."
+              className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 font-mono"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] text-zinc-400 block mb-1">Model</label>
+            <select
+              value={settings.cloudModel || 'gemini-2.5-flash'}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  cloudModel: e.target.value,
+                })
+              }
+              className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+            >
+              <option value="gemini-2.5-flash">gemini-2.5-flash (recommended)</option>
+              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (faster)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            disabled={testingCloud || !(settings.cloudApiKey || '').trim()}
+            onClick={async () => {
+              setTestingCloud(true);
+              const res = await cloudFallback.testKey(
+                settings.cloudApiKey || '',
+                settings.cloudModel || 'gemini-2.5-flash'
+              );
+              setCloudTestMsg(res.message);
+              setTestingCloud(false);
+            }}
+            className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-100 text-xs font-semibold"
+          >
+            {testingCloud ? 'Testing…' : 'Test API Key'}
+          </button>
+          {cloudTestMsg && <p className="text-[11px] text-zinc-400 flex-1">{cloudTestMsg}</p>}
         </div>
       </section>
 

@@ -395,6 +395,8 @@ export interface TelegramBotConfig {
 
 export interface AppSettings {
   hybridCloudEnabled: boolean;
+  cloudApiKey: string;
+  cloudModel: string;
   confidenceThreshold: number;
   bridge: BridgeConfig;
   telegram: TelegramBotConfig;
