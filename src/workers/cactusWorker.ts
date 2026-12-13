@@ -28,7 +28,8 @@ export type WorkerRequest =
       type: 'mirage_scan';
       payload: {
         imageUrl: string;
-        presetId?: 'desk' | 'medkit' | 'custom';
+        presetId?: 'desk' | 'medkit' | 'phonescreen' | 'custom';
+        source?: 'camera' | 'gallery' | 'sample' | 'phone-screen';
         width: number;
         height: number;
         avgLuminance?: number;
@@ -191,11 +192,92 @@ async function initializeEngine(): Promise<{
  * exercised on every scan).
  */
 function buildSimulatedMirageRawJson(
-  presetId: 'desk' | 'medkit' | 'custom',
+  presetId: 'desk' | 'medkit' | 'phonescreen' | 'custom',
   width: number,
   height: number,
   avgLuminance = 128
 ): string {
+  if (presetId === 'phonescreen') {
+    const objects: BoundingBox[] = [
+      {
+        id: 'obj-search',
+        label: 'Search Input',
+        confidence: 0.92,
+        bbox: [0.365, 0.115, 0.27, 0.055],
+        polygon: [
+          [0.365, 0.115],
+          [0.635, 0.115],
+          [0.635, 0.17],
+          [0.365, 0.17],
+        ],
+        color: '#A78BFA',
+      },
+      {
+        id: 'obj-calendar',
+        label: 'Calendar Reminder Card',
+        confidence: 0.96,
+        bbox: [0.365, 0.24, 0.27, 0.175],
+        polygon: [
+          [0.365, 0.24],
+          [0.635, 0.24],
+          [0.635, 0.415],
+          [0.365, 0.415],
+        ],
+        color: '#14B8A6',
+      },
+      {
+        id: 'obj-sms',
+        label: 'SMS Notification Card',
+        confidence: 0.95,
+        bbox: [0.365, 0.422, 0.27, 0.18],
+        polygon: [
+          [0.365, 0.422],
+          [0.635, 0.422],
+          [0.635, 0.602],
+          [0.365, 0.602],
+        ],
+        color: '#38BDF8',
+      },
+      {
+        id: 'obj-receipt-card',
+        label: 'Ride Receipt Card',
+        confidence: 0.94,
+        bbox: [0.365, 0.61, 0.27, 0.16],
+        polygon: [
+          [0.365, 0.61],
+          [0.635, 0.61],
+          [0.635, 0.77],
+          [0.365, 0.77],
+        ],
+        color: '#F59E0B',
+      },
+    ];
+
+    const ocrBlocks: OcrBlock[] = [
+      {
+        id: 'ocr-cal',
+        text: 'Upcoming Calendar Reminder\nTeam Standup\n10:30 AM · Project X Sync (Video Call)',
+        confidence: 0.97,
+        bbox: [0.375, 0.255, 0.24, 0.14],
+      },
+      {
+        id: 'ocr-sms',
+        text: 'SMS Notification · Priya (9:32 AM)\nSend flight confirmation #AX492 before 5 PM',
+        confidence: 0.96,
+        bbox: [0.375, 0.435, 0.245, 0.145],
+      },
+      {
+        id: 'ocr-ride',
+        text: 'Ride Receipt · Metro Ride\n$18.40 Paid · Tue, Oct 26 · 8:15 AM',
+        confidence: 0.95,
+        bbox: [0.375, 0.625, 0.245, 0.13],
+      },
+    ];
+
+    return `{"sceneSummary":"Captured Android phone screen showing a 10:30 AM Team Standup calendar reminder, an SMS from Priya requesting flight confirmation #AX492 before 5 PM, and a $18.40 Metro Ride receipt.","depthEstimate":-nan,"aspectRatio":${(
+      width / Math.max(1, height)
+    ).toFixed(2)},"objects":${JSON.stringify(objects)},"ocrBlocks":${JSON.stringify(ocrBlocks)}}`;
+  }
   if (presetId === 'desk') {
     const objects: BoundingBox[] = [
       {
@@ -514,6 +596,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         engine: engineMode === 'wasm-live' ? 'wasm-live' : 'simulated-demo',
         sanitizedTokensCount: replacedCount,
         rawJson: JSON.stringify(JSON.parse(sanitized), null, 2),
+        source: req.payload.source ?? (req.payload.presetId === 'phonescreen' ? 'phone-screen' : 'sample'),
       };
 
       self.postMessage({

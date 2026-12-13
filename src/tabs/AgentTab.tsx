@@ -1,8 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
+import { motion } from 'motion/react';
 import type {
   AgentMessage,
   AppSettings,
   AppTab,
+  AutomationWorkflow,
+  BridgeConnectionStatus,
   ChecklistItem,
   EngineMode,
   NoteItem,
@@ -13,10 +16,16 @@ import type {
 import { formatDuration } from '../tools/registry';
 import { useVoiceCapture } from '../hooks/useVoiceCapture';
 import { nativeBridge } from '../services/nativeBridge';
+import { AutomationsPanel } from '../components/AutomationsPanel';
+import {
+  MorphingAddNoteCard,
+  MORPH_SPRING,
+  TextShimmer,
+} from '../components/MotionPrimitives';
 import {
   Mic,
   MicOff,
-  Send,
+  ArrowUp,
   ChevronDown,
   ChevronUp,
   CheckSquare,
@@ -34,6 +43,10 @@ import {
   X,
   ScanEye,
   ListChecks,
+  ShieldCheck,
+  Check,
+  Workflow,
+  MessageSquare,
 } from 'lucide-react';
 
 interface AgentTabProps {
@@ -42,14 +55,24 @@ interface AgentTabProps {
   checklists: ChecklistItem[];
   timers: TimerItem[];
   records: StructuredRecord[];
+  automations: AutomationWorkflow[];
+  runningWorkflowId: string | null;
   attachedVision: VisionScanResult | null;
   engineMode: EngineMode;
+  bridgeStatus: BridgeConnectionStatus;
   isOnline: boolean;
   settings: AppSettings;
   isProcessing: boolean;
   askingGeminiId: string | null;
   onSendPrompt: (text: string, source?: 'local-needle3' | 'voice-whistle') => void;
   onAskGemini: (messageId: string, originalPrompt: string) => void;
+  onConfirmPhoneAction: (messageId: string) => void;
+  onCancelPhoneAction: (messageId: string) => void;
+  onToggleAutoApproveSafe: () => void;
+  onToggleWorkflow: (id: string) => void;
+  onRunWorkflow: (wf: AutomationWorkflow) => void;
+  onCreateWorkflow: (wf: AutomationWorkflow) => void;
+  onDeleteWorkflow: (id: string) => void;
   onDismissVision: () => void;
   onToggleChecklistItem: (checklistId: string, itemId: string) => void;
   onDeleteNote: (noteId: string) => void;
@@ -58,14 +81,23 @@ interface AgentTabProps {
   onToggleTimer: (timerId: string) => void;
   onResetTimer: (timerId: string) => void;
   onDeleteTimer: (timerId: string) => void;
-  onNavigateTab: (tab: AppTab, playbookId?: string) => void;
+  onNavigateTab: (tab: AppTab, playbookId?: string, survivalChapterId?: string) => void;
 }
 
 const QUICK_ACTIONS = [
+  { label: 'Take Screenshot', prompt: 'Take a screenshot' },
+  { label: 'Launch App', prompt: 'Launch Maps' },
   { label: 'Add Note', prompt: 'Add note: ' },
   { label: 'Set Timer', prompt: 'Set timer for 5 minutes for ' },
   { label: 'Create Checklist', prompt: 'Create checklist: ' },
   { label: 'Extract Tasks', prompt: 'Extract task: ' },
+];
+
+const PIPELINE_STEPS = [
+  'Speech-to-text',
+  'Intent extraction',
+  'Local knowledge match',
+  'Formatting response',
 ];
 
 export function AgentTab({
@@ -74,14 +106,24 @@ export function AgentTab({
   checklists,
   timers,
   records,
+  automations,
+  runningWorkflowId,
   attachedVision,
   engineMode,
+  bridgeStatus,
   isOnline,
   settings,
   isProcessing,
   askingGeminiId,
   onSendPrompt,
   onAskGemini,
+  onConfirmPhoneAction,
+  onCancelPhoneAction,
+  onToggleAutoApproveSafe,
+  onToggleWorkflow,
+  onRunWorkflow,
+  onCreateWorkflow,
+  onDeleteWorkflow,
   onDismissVision,
   onToggleChecklistItem,
   onDeleteNote,
@@ -92,10 +134,12 @@ export function AgentTab({
   onDeleteTimer,
   onNavigateTab,
 }: AgentTabProps) {
+  const [subTab, setSubTab] = useState<'assistant' | 'automations'>('assistant');
   const [input, setInput] = useState('');
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
   const [drawerTab, setDrawerTab] = useState<'timers' | 'notes' | 'checklists' | 'records'>('notes');
   const [mobileWorkspaceOpen, setMobileWorkspaceOpen] = useState(false);
+  const [isAddNoteOpen, setIsAddNoteOpen] = useState(false);
   const feedEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -107,8 +151,10 @@ export function AgentTab({
     });
 
   useEffect(() => {
-    feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages.length]);
+    if (subTab === 'assistant') {
+      feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [messages.length, subTab]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -125,11 +171,14 @@ export function AgentTab({
 
   const applyQuickAction = (prefix: string) => {
     void nativeBridge.haptic('light');
+    if (prefix === 'Take a screenshot' || prefix === 'Launch Maps') {
+      onSendPrompt(prefix, 'local-needle3');
+      return;
+    }
     setInput(prefix);
     inputRef.current?.focus();
   };
 
-  // Find the original user prompt preceding an assistant message (for Ask Gemini fallback)
   const getPromptForAssistantMessage = (idx: number): string => {
     for (let i = idx - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'user') return messages[i].text;
@@ -139,445 +188,651 @@ export function AgentTab({
 
   const runningTimers = timers.filter((t) => t.status === 'running');
 
+  // Derive honest on-device pipeline stage count from real worker/voice state
+  const completedSteps = isListening
+    ? 0
+    : isTranscribing
+    ? 1
+    : isProcessing
+    ? 3
+    : messages.length > 1
+    ? 4
+    : 3;
+
   return (
-    <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-5 px-4 pt-4 pb-24 lg:grid-cols-[1fr_360px] lg:items-start">
-      {/* Main Conversational + Action Card Feed */}
-      <section aria-label="On-device assistant conversation" className="flex flex-col gap-3">
-        {engineMode === 'simulated-demo' && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#27272E] bg-[#121216] px-3.5 py-2.5 text-xs text-zinc-300">
-            <span>
-              <strong className="font-semibold text-teal-400">Demo Engine</strong> — Drop{' '}
-              <code className="font-mono text-zinc-200">.cact</code> files in{' '}
-              <code className="font-mono text-zinc-200">public/models/</code> to run live
-            </span>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('system')}
-              className="text-xs font-medium text-teal-400 underline-offset-4 hover:underline whitespace-nowrap"
-            >
-              View models
-            </button>
-          </div>
-        )}
-
-        {/* Mobile quick toggle for saved offline items */}
-        <div className="flex items-center justify-between lg:hidden">
-          <p className="text-xs text-zinc-400">
-            {notes.length} notes · {checklists.length} checklists · {runningTimers.length} active timers
-          </p>
-          <button
-            type="button"
-            onClick={() => setMobileWorkspaceOpen((v) => !v)}
-            aria-expanded={mobileWorkspaceOpen}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#27272E] bg-[#121216] px-3 text-xs font-medium text-zinc-200"
+    <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-5 px-4 sm:px-6 pt-4 pb-28 lg:grid-cols-[1fr_360px] lg:items-start">
+      {/* Main Column: Assistant + Automations Sub-Tab */}
+      <section aria-label="On-device assistant workspace" className="flex flex-col gap-3.5">
+        {/* Top Mode Switcher + Safe Auto-Approve Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            role="tablist"
+            aria-label="Agent modes"
+            className="inline-grid grid-cols-2 gap-1 rounded-xl border border-[#27272A] bg-[#141417] p-1"
           >
-            <ListChecks className="h-3.5 w-3.5 text-teal-400" aria-hidden="true" />
-            <span>{mobileWorkspaceOpen ? 'Hide Saved' : 'Saved Items'}</span>
-          </button>
-        </div>
-
-        {/* Active Timers Strip (Always visible when a timer is running or finished) */}
-        {timers.length > 0 && (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {timers.map((timer) => (
-              <div
-                key={timer.id}
-                className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 ${
-                  timer.status === 'done'
-                    ? 'border-teal-500/60 bg-teal-950/30'
-                    : 'border-[#25252C] bg-[#121216]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs text-zinc-400">
-                    <Timer className="h-3.5 w-3.5 text-teal-400 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{timer.label}</span>
-                  </div>
-                  <p className="mt-0.5 font-mono text-xl font-semibold text-zinc-100 tabular-nums">
-                    {timer.status === 'done' ? '00:00 · Done' : formatDuration(timer.remainingSec)}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onToggleTimer(timer.id)}
-                    aria-label={timer.status === 'running' ? `Pause ${timer.label}` : `Start ${timer.label}`}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#2A2A32] bg-[#18181D] text-zinc-200 hover:border-teal-500/50"
-                  >
-                    {timer.status === 'running' ? (
-                      <Pause className="h-4 w-4" />
-                    ) : (
-                      <Play className="h-4 w-4" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onResetTimer(timer.id)}
-                    aria-label={`Reset ${timer.label}`}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#2A2A32] bg-[#18181D] text-zinc-400 hover:text-zinc-100"
-                  >
-                    <RotateCcw className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteTimer(timer.id)}
-                    aria-label={`Delete ${timer.label}`}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-zinc-500 hover:bg-[#1E1E24] hover:text-zinc-200"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Attached Vision Context Banner */}
-        {attachedVision && (
-          <div className="rounded-xl border border-teal-500/40 bg-[#111919] p-3.5">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
-                <img
-                  src={attachedVision.imageUrl}
-                  alt="Attached Mirage vision scan"
-                  referrerPolicy="no-referrer"
-                  className="h-12 w-14 rounded-lg border border-[#27272E] object-cover shrink-0"
-                />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-teal-400">
-                    <ScanEye className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Mirage Vision Record Attached</span>
-                  </div>
-                  <p className="mt-0.5 text-xs text-zinc-300 line-clamp-2">
-                    {attachedVision.sceneSummary}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onDismissVision}
-                aria-label="Remove attached vision scan"
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-zinc-400 hover:bg-[#1C2727] hover:text-zinc-100 shrink-0"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {['Create checklist from scan', 'Log receipt expense', 'Read all OCR text'].map(
-                (suggestion) => (
-                  <button
-                    key={suggestion}
-                    type="button"
-                    onClick={() => onSendPrompt(suggestion, 'local-needle3')}
-                    className="min-h-[36px] rounded-lg border border-teal-500/30 bg-[#0D1414] px-2.5 text-xs font-medium text-teal-300 transition-colors hover:border-teal-400 whitespace-nowrap"
-                  >
-                    {suggestion}
-                  </button>
-                )
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Message List */}
-        <div
-          className="flex flex-col gap-3 rounded-2xl border border-[#222228] bg-[#0D0D10] p-4 min-h-[340px]"
-          data-testid="agent-feed"
-        >
-          {messages.map((msg, idx) => {
-            const isUser = msg.role === 'user';
-            const traceOpen = Boolean(expandedTraces[msg.id]);
-            const originalPrompt = getPromptForAssistantMessage(idx);
-
-            return (
-              <article
-                key={msg.id}
-                className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
-              >
-                <div
-                  className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                    isUser
-                      ? 'bg-teal-500 text-zinc-950 font-medium'
-                      : 'border border-[#25252C] bg-[#141418] text-zinc-100'
-                  }`}
-                >
-                  <p className="whitespace-pre-line">{msg.text}</p>
-
-                  {/* Action Cards embedded cleanly inside assistant response */}
-                  {!isUser && msg.actionCard?.type === 'note' && (
-                    <div className="mt-3 rounded-xl border border-[#2A2A33] bg-[#0F0F13] p-3">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-teal-400">
-                        <StickyNote className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Saved Offline Note</span>
-                      </div>
-                      <p className="mt-1 font-display text-sm font-semibold text-zinc-100">
-                        {msg.actionCard.title}
-                      </p>
-                      <p className="mt-0.5 text-xs text-zinc-400">{msg.actionCard.body}</p>
-                    </div>
-                  )}
-
-                  {!isUser && msg.actionCard?.type === 'checklist' && (() => {
-                    const liveChecklist = checklists.find(
-                      (c) => c.id === msg.actionCard?.type && false
-                    );
-                    const clId = msg.actionCard.checklistId;
-                    const found = checklists.find((c) => c.id === clId);
-                    const items = found?.items ?? msg.actionCard.items;
-                    void liveChecklist;
-                    return (
-                      <div className="mt-3 rounded-xl border border-[#2A2A33] bg-[#0F0F13] p-3">
-                        <p className="font-display text-xs font-semibold text-teal-400">
-                          {msg.actionCard.title}
-                        </p>
-                        <ul className="mt-2 space-y-1">
-                          {items.map((entry) => (
-                            <li key={entry.id}>
-                              <button
-                                type="button"
-                                onClick={() => onToggleChecklistItem(clId, entry.id)}
-                                className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-1.5 text-left text-xs text-zinc-200 hover:bg-[#191920]"
-                              >
-                                {entry.done ? (
-                                  <CheckSquare className="h-4 w-4 text-teal-400 shrink-0" aria-hidden="true" />
-                                ) : (
-                                  <Square className="h-4 w-4 text-zinc-500 shrink-0" aria-hidden="true" />
-                                )}
-                                <span className={entry.done ? 'line-through text-zinc-500' : ''}>
-                                  {entry.text}
-                                </span>
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    );
-                  })()}
-
-                  {!isUser && msg.actionCard?.type === 'math' && (
-                    <div className="mt-3 rounded-xl border border-[#2A2A33] bg-[#0F0F13] p-3">
-                      <div className="flex items-center gap-1.5 text-xs text-zinc-400">
-                        <Calculator className="h-3.5 w-3.5 text-teal-400" aria-hidden="true" />
-                        <span>{msg.actionCard.expression}</span>
-                      </div>
-                      <p className="mt-1 font-mono text-xl font-bold text-teal-400 tabular-nums">
-                        {msg.actionCard.result}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-zinc-500">{msg.actionCard.detail}</p>
-                    </div>
-                  )}
-
-                  {!isUser && msg.actionCard?.type === 'structured' && (
-                    <div className="mt-3 rounded-xl border border-[#2A2A33] bg-[#0F0F13] p-3">
-                      <div className="flex items-center justify-between text-xs text-teal-400">
-                        <span className="inline-flex items-center gap-1.5 font-medium">
-                          <Braces className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            Structured {msg.actionCard.record.kind === 'expense' ? 'Expense' : 'Task'} JSON
-                          </span>
-                        </span>
-                        <span className="text-[11px] text-zinc-500">Saved locally</span>
-                      </div>
-                      <pre className="mt-2 overflow-x-auto rounded-lg bg-[#09090B] p-2.5 font-mono text-[11px] text-zinc-300">
-                        {JSON.stringify(msg.actionCard.record.payload, null, 2)}
-                      </pre>
-                    </div>
-                  )}
-
-                  {!isUser && msg.actionCard?.type === 'cross_tab' && (
-                    <div className="mt-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onNavigateTab(msg.actionCard!.type === 'cross_tab' ? msg.actionCard!.targetTab : 'agent',
-                            msg.actionCard!.type === 'cross_tab' ? msg.actionCard!.playbookId : undefined)
-                        }
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-teal-500/40 bg-teal-950/30 px-3 text-xs font-semibold text-teal-300 hover:bg-teal-950/60"
-                      >
-                        <span>{msg.actionCard.summary}</span>
-                        <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Subtle Expandable Needle 3 Tool Call & Confidence Chip */}
-                {!isUser && msg.trace && (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      aria-expanded={traceOpen}
-                      onClick={() => toggleTrace(msg.id)}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-[#23232A] bg-[#111115] px-2.5 py-1 font-mono text-[11px] text-zinc-400 transition-colors hover:border-[#343440] hover:text-zinc-200 tabular-nums"
-                    >
-                      <span>Needle 3 · {msg.trace.toolName}</span>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={
-                          msg.trace.confidence >= settings.confidenceThreshold
-                            ? 'text-teal-400'
-                            : 'text-amber-400'
-                        }
-                      >
-                        {Math.round(msg.trace.confidence * 100)}%
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{msg.trace.latencyMs}ms</span>
-                      {traceOpen ? (
-                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                    </button>
-
-                    {/* Low-confidence 1-tap Ask Gemini button when Hybrid Cloud enabled + online */}
-                    {msg.trace.needsCloudFallback &&
-                      settings.hybridCloudEnabled &&
-                      isOnline &&
-                      msg.source !== 'cloud-gemini' && (
-                        <button
-                          type="button"
-                          disabled={askingGeminiId === msg.id}
-                          onClick={() => onAskGemini(msg.id, originalPrompt)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-teal-500/50 bg-teal-950/40 px-3 py-1 text-xs font-semibold text-teal-300 transition-colors hover:bg-teal-900/50 disabled:opacity-50"
-                        >
-                          <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {askingGeminiId === msg.id ? 'Asking Gemini…' : 'Ask Gemini'}
-                          </span>
-                        </button>
-                      )}
-
-                    {msg.trace.needsCloudFallback && !settings.hybridCloudEnabled && (
-                      <button
-                        type="button"
-                        onClick={() => onNavigateTab('system')}
-                        className="text-[11px] text-zinc-400 underline-offset-4 hover:text-teal-400 hover:underline"
-                      >
-                        Enable Hybrid Cloud in System
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {!isUser && msg.source === 'cloud-gemini' && (
-                  <p className="mt-1 text-[11px] text-zinc-400">
-                    Hybrid Cloud · Answered via Gemini server proxy
-                  </p>
-                )}
-
-                {!isUser && msg.trace && traceOpen && (
-                  <div className="mt-1.5 w-full max-w-[92%] sm:max-w-[85%] rounded-xl border border-[#23232A] bg-[#09090B] p-3">
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400 font-mono">
-                      <span>tool: {msg.trace.toolName}</span>
-                      <span>·</span>
-                      <span>engine: {msg.trace.engine}</span>
-                      <span>·</span>
-                      <span>threshold: {Math.round(settings.confidenceThreshold * 100)}%</span>
-                    </div>
-                    <pre className="mt-2 overflow-x-auto font-mono text-[11px] text-zinc-300">
-                      {JSON.stringify(msg.trace.arguments, null, 2)}
-                    </pre>
-                  </div>
-                )}
-              </article>
-            );
-          })}
-
-          {isProcessing && (
-            <div className="text-xs font-mono text-teal-400">
-              Needle 3 executing local tool call…
-            </div>
-          )}
-
-          <div ref={feedEndRef} />
-        </div>
-
-        {/* Quick Action Chips + Input Composer */}
-        <div className="rounded-2xl border border-[#232329] bg-[#111115] p-3">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-2.5">
-            {QUICK_ACTIONS.map((chip) => (
-              <button
-                key={chip.label}
-                type="button"
-                onClick={() => applyQuickAction(chip.prompt)}
-                className="min-h-[36px] rounded-lg border border-[#292932] bg-[#17171D] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-teal-500/50 hover:text-teal-300 whitespace-nowrap shrink-0"
-              >
-                {chip.label}
-              </button>
-            ))}
-          </div>
-
-          {(isListening || isTranscribing) && (
-            <div className="mb-2 flex items-center justify-between rounded-xl border border-teal-500/40 bg-teal-950/30 px-3 py-2 text-xs text-teal-200">
-              <span>{isTranscribing ? 'Whistle transcribing offline…' : liveCaption}</span>
-              {isListening && (
-                <button
-                  type="button"
-                  onClick={stopListening}
-                  className="font-semibold text-teal-300 underline"
-                >
-                  Stop
-                </button>
-              )}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="flex items-center gap-2">
-            <label htmlFor="agent-prompt-input" className="sr-only">
-              Ask offline assistant
-            </label>
-            <input
-              ref={inputRef}
-              id="agent-prompt-input"
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask Needle 3… e.g. 'Set timer 3 min' or '12 km to miles'"
-              className="min-h-[48px] flex-1 rounded-xl border border-[#292932] bg-[#09090B] px-3.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-teal-500 focus:outline-none"
-            />
             <button
               type="button"
-              onClick={() => (isListening ? stopListening() : startListening())}
-              aria-label={isListening ? 'Stop voice capture' : 'Start Whistle voice input'}
-              className={`flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl border transition-colors shrink-0 ${
-                isListening
-                  ? 'border-teal-400 bg-teal-500 text-zinc-950'
-                  : 'border-[#292932] bg-[#18181E] text-zinc-200 hover:border-teal-500/50'
+              role="tab"
+              aria-selected={subTab === 'assistant'}
+              onClick={() => setSubTab('assistant')}
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                subTab === 'assistant'
+                  ? 'bg-[#222227] text-zinc-50'
+                  : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              {isListening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
+              <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Assistant</span>
             </button>
             <button
-              type="submit"
-              disabled={!input.trim() || isProcessing}
-              aria-label="Send message"
-              className="flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl bg-teal-500 text-zinc-950 transition-colors hover:bg-teal-400 disabled:opacity-40 shrink-0"
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'automations'}
+              onClick={() => setSubTab('automations')}
+              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                subTab === 'automations'
+                  ? 'bg-[#222227] text-zinc-50'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
             >
-              <Send className="h-5 w-5" />
+              <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Automations ({automations.length})</span>
             </button>
-          </form>
+          </div>
+
+          <label className="inline-flex min-h-[36px] cursor-pointer items-center gap-2 text-xs text-zinc-400 hover:text-zinc-200 transition-colors">
+            <input
+              type="checkbox"
+              checked={settings.bridge.autoApproveSafeActions}
+              onChange={onToggleAutoApproveSafe}
+              className="h-4 w-4 rounded accent-zinc-200"
+            />
+            <span>Auto-approve safe screenshots</span>
+          </label>
         </div>
+
+        {subTab === 'automations' ? (
+          <AutomationsPanel
+            workflows={automations}
+            runningWorkflowId={runningWorkflowId}
+            onToggleWorkflow={onToggleWorkflow}
+            onRunWorkflow={onRunWorkflow}
+            onCreateWorkflow={onCreateWorkflow}
+            onDeleteWorkflow={onDeleteWorkflow}
+          />
+        ) : (
+          <>
+            {/* Local Pipeline Progress Card (matching reference Screen 01) */}
+            <div className="rounded-2xl border border-[#27272A] bg-[#141417] px-4 py-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-zinc-100 tabular-nums">
+                  {completedSteps} of {PIPELINE_STEPS.length} steps done
+                </p>
+                <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                  <span className="font-mono tabular-nums">
+                    {engineMode === 'wasm-live' ? 'WASM Live' : 'Demo Engine'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('system')}
+                    className="text-zinc-300 underline-offset-4 hover:text-zinc-50 hover:underline whitespace-nowrap"
+                  >
+                    {bridgeStatus === 'connected' ? 'Bridge Live' : 'Configure'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-3.5 grid grid-cols-4 gap-1.5">
+                {PIPELINE_STEPS.map((stepLabel, idx) => {
+                  const done = idx < completedSteps;
+                  const active = idx === completedSteps && (isListening || isTranscribing || isProcessing);
+                  return (
+                    <div key={stepLabel} className="relative flex flex-col items-center text-center">
+                      {idx < PIPELINE_STEPS.length - 1 && (
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute left-[calc(50%+12px)] right-[calc(-50%+12px)] top-[11px] h-[1px] ${
+                            idx < completedSteps - 1 ? 'bg-zinc-500' : 'bg-[#27272A]'
+                          }`}
+                        />
+                      )}
+                      <span
+                        className={`relative z-10 flex h-[22px] w-[22px] items-center justify-center rounded-full border transition-colors ${
+                          done
+                            ? 'border-zinc-200 bg-zinc-200 text-[#09090B]'
+                            : active
+                            ? 'border-sky-400 bg-[#141417] text-sky-400'
+                            : 'border-[#3F3F46] bg-[#141417] text-zinc-600'
+                        }`}
+                      >
+                        {done ? (
+                          <Check className="h-3 w-3" strokeWidth={2.75} aria-hidden="true" />
+                        ) : (
+                          <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                        )}
+                      </span>
+                      <span
+                        className={`mt-2 text-[10px] sm:text-[11px] leading-tight ${
+                          done || active ? 'text-zinc-300' : 'text-zinc-500'
+                        }`}
+                      >
+                        {stepLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mobile quick toggle for saved offline items */}
+            <div className="flex items-center justify-between lg:hidden">
+              <p className="text-xs text-zinc-400 tabular-nums">
+                {notes.length} notes · {checklists.length} lists · {runningTimers.length} active timers
+              </p>
+              <button
+                type="button"
+                onClick={() => setMobileWorkspaceOpen((v) => !v)}
+                aria-expanded={mobileWorkspaceOpen}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#141417] px-3 text-xs font-medium text-zinc-200 hover:border-zinc-600"
+              >
+                <ListChecks className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
+                <span>{mobileWorkspaceOpen ? 'Hide Saved' : 'Saved Items'}</span>
+              </button>
+            </div>
+
+            {/* Active Timers Strip */}
+            {timers.length > 0 && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {timers.map((timer) => (
+                  <div
+                    key={timer.id}
+                    className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 ${
+                      timer.status === 'done'
+                        ? 'border-emerald-500/40 bg-[#121916]'
+                        : 'border-[#27272A] bg-[#141417]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs text-zinc-400">
+                        <Timer className="h-3.5 w-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{timer.label}</span>
+                      </div>
+                      <p className="mt-0.5 font-mono text-xl font-semibold text-zinc-50 tabular-nums">
+                        {timer.status === 'done' ? '00:00 · Done' : formatDuration(timer.remainingSec)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onToggleTimer(timer.id)}
+                        aria-label={timer.status === 'running' ? `Pause ${timer.label}` : `Start ${timer.label}`}
+                        className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] text-zinc-200 hover:border-zinc-500"
+                      >
+                        {timer.status === 'running' ? (
+                          <Pause className="h-4 w-4" />
+                        ) : (
+                          <Play className="h-4 w-4" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onResetTimer(timer.id)}
+                        aria-label={`Reset ${timer.label}`}
+                        className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] text-zinc-400 hover:text-zinc-100"
+                      >
+                        <RotateCcw className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteTimer(timer.id)}
+                        aria-label={`Delete ${timer.label}`}
+                        className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-zinc-500 hover:bg-[#1C1C21] hover:text-zinc-200"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Conversational Feed (Clean #09090B canvas + #222227 user / #141417 assistant bubbles) */}
+            <div
+              className="flex flex-col gap-3.5 rounded-2xl border border-[#27272A] bg-[#09090B] p-4 min-h-[340px]"
+              data-testid="agent-feed"
+            >
+              {messages.map((msg, idx) => {
+                const isUser = msg.role === 'user';
+                const traceOpen = Boolean(expandedTraces[msg.id]);
+                const originalPrompt = getPromptForAssistantMessage(idx);
+
+                return (
+                  <article
+                    key={msg.id}
+                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[90%] sm:max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                        isUser
+                          ? 'bg-[#222227] text-zinc-50 rounded-br-sm border border-[#2E2E34]'
+                          : 'border border-[#27272A] bg-[#141417] text-zinc-200 rounded-bl-sm'
+                      }`}
+                    >
+                      <p className="whitespace-pre-line">{msg.text}</p>
+
+                      {/* Elevated Shizuku Phone-Control Confirm / Cancel Card */}
+                      {!isUser && msg.pendingAction && (
+                        <div className="mt-3 rounded-xl border border-[#27272A] bg-[#09090B] p-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                              <span>{msg.pendingAction.title}</span>
+                            </span>
+                            <span className="font-mono text-[10px] text-zinc-500">
+                              Shizuku Bridge
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-zinc-400">
+                            {msg.pendingAction.description}
+                          </p>
+
+                          {msg.pendingAction.status === 'pending' ? (
+                            <div className="mt-3 flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onConfirmPhoneAction(msg.id)}
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 text-xs font-semibold text-[#09090B] hover:bg-white"
+                              >
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Confirm</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onCancelPhoneAction(msg.id)}
+                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#141417] px-3.5 text-xs font-medium text-zinc-300 hover:border-zinc-500 hover:text-white"
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Cancel</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <p
+                              className={`mt-2.5 font-mono text-[11px] ${
+                                msg.pendingAction.status === 'executed'
+                                  ? 'text-emerald-400'
+                                  : 'text-zinc-500'
+                              }`}
+                            >
+                              {msg.pendingAction.status === 'executed'
+                                ? `Executed · ${msg.pendingAction.executionSummary ?? 'Done'}`
+                                : 'Cancelled by user — action not sent to bridge.'}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Standard Local Action Cards */}
+                      {!isUser && msg.actionCard?.type === 'note' && (
+                        <div className="mt-3 rounded-xl border border-[#27272A] bg-[#09090B] p-3">
+                          <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-400">
+                            <StickyNote className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
+                            <span>Saved Offline Note</span>
+                          </div>
+                          <p className="mt-1 font-display text-sm font-semibold text-zinc-100">
+                            {msg.actionCard.title}
+                          </p>
+                          <p className="mt-0.5 text-xs text-zinc-400">{msg.actionCard.body}</p>
+                        </div>
+                      )}
+
+                      {!isUser && msg.actionCard?.type === 'checklist' && (() => {
+                        const clId = msg.actionCard.checklistId;
+                        const found = checklists.find((c) => c.id === clId);
+                        const items = found?.items ?? msg.actionCard.items;
+                        return (
+                          <div className="mt-3 rounded-xl border border-[#27272A] bg-[#09090B] p-3">
+                            <p className="font-display text-xs font-semibold text-zinc-100">
+                              {msg.actionCard.title}
+                            </p>
+                            <ul className="mt-2 space-y-1">
+                              {items.map((entry) => (
+                                <li key={entry.id}>
+                                  <button
+                                    type="button"
+                                    onClick={() => onToggleChecklistItem(clId, entry.id)}
+                                    className="flex min-h-[38px] w-full items-center gap-2 rounded-lg px-1.5 text-left text-xs text-zinc-200 hover:bg-[#141417]"
+                                  >
+                                    {entry.done ? (
+                                      <CheckSquare className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                                    ) : (
+                                      <Square className="h-4 w-4 text-zinc-500 shrink-0" aria-hidden="true" />
+                                    )}
+                                    <span className={entry.done ? 'line-through text-zinc-500' : ''}>
+                                      {entry.text}
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        );
+                      })()}
+
+                      {!isUser && msg.actionCard?.type === 'math' && (
+                        <div className="mt-3 rounded-xl border border-[#27272A] bg-[#09090B] p-3">
+                          <div className="flex items-center gap-1.5 text-xs text-zinc-400">
+                            <Calculator className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
+                            <span>{msg.actionCard.expression}</span>
+                          </div>
+                          <p className="mt-1 font-mono text-xl font-bold text-zinc-50 tabular-nums">
+                            {msg.actionCard.result}
+                          </p>
+                          <p className="mt-0.5 text-[11px] text-zinc-500">{msg.actionCard.detail}</p>
+                        </div>
+                      )}
+
+                      {!isUser && msg.actionCard?.type === 'structured' && (
+                        <div className="mt-3 rounded-xl border border-[#27272A] bg-[#09090B] p-3">
+                          <div className="flex items-center justify-between text-xs text-zinc-300">
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                              <Braces className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                              <span>
+                                Structured {msg.actionCard.record.kind === 'expense' ? 'Expense' : 'Task'} JSON
+                              </span>
+                            </span>
+                            <span className="text-[11px] text-zinc-500">Saved locally</span>
+                          </div>
+                          <pre className="mt-2 overflow-x-auto rounded-lg border border-[#27272A] bg-[#141417] p-2.5 font-mono text-[11px] text-zinc-300">
+                            {JSON.stringify(msg.actionCard.record.payload, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+
+                      {!isUser && msg.actionCard?.type === 'cross_tab' && (
+                        <div className="mt-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onNavigateTab(
+                                msg.actionCard!.type === 'cross_tab' ? msg.actionCard!.targetTab : 'agent',
+                                msg.actionCard!.type === 'cross_tab' ? msg.actionCard!.playbookId : undefined,
+                                msg.actionCard!.type === 'cross_tab' ? msg.actionCard!.survivalChapterId : undefined
+                              )
+                            }
+                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#27272A] bg-[#09090B] px-3.5 text-xs font-semibold text-zinc-100 hover:border-zinc-500"
+                          >
+                            <span>{msg.actionCard.summary}</span>
+                            <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Subtle Expandable Needle 3 Tool Call & Confidence Row */}
+                    {!isUser && msg.trace && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          aria-expanded={traceOpen}
+                          onClick={() => toggleTrace(msg.id)}
+                          className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#141417] px-2.5 py-1 font-mono text-[11px] text-zinc-400 transition-colors hover:border-zinc-600 hover:text-zinc-200 tabular-nums"
+                        >
+                          <span>Needle 3 · {msg.trace.toolName}</span>
+                          <span aria-hidden="true">·</span>
+                          <span
+                            className={
+                              msg.trace.confidence >= settings.confidenceThreshold
+                                ? 'text-emerald-400'
+                                : 'text-amber-400'
+                            }
+                          >
+                            {Math.round(msg.trace.confidence * 100)}%
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{msg.trace.latencyMs}ms</span>
+                          {traceOpen ? (
+                            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+
+                        {msg.trace.needsCloudFallback &&
+                          settings.hybridCloudEnabled &&
+                          isOnline &&
+                          msg.source !== 'cloud-gemini' && (
+                            <button
+                              type="button"
+                              disabled={askingGeminiId === msg.id}
+                              onClick={() => onAskGemini(msg.id, originalPrompt)}
+                              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-[#27272A] bg-[#1C1C21] px-3 py-1 text-xs font-semibold text-zinc-100 transition-colors hover:border-zinc-500 disabled:opacity-50"
+                            >
+                              <Cloud className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                              <span>
+                                {askingGeminiId === msg.id ? 'Asking Gemini…' : 'Ask Gemini'}
+                              </span>
+                            </button>
+                          )}
+
+                        {msg.trace.needsCloudFallback && !settings.hybridCloudEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigateTab('system')}
+                            className="text-[11px] text-zinc-500 underline-offset-4 hover:text-zinc-200 hover:underline"
+                          >
+                            Enable Hybrid Cloud in System
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {!isUser && msg.source === 'cloud-gemini' && (
+                      <p className="mt-1 text-[11px] text-zinc-500">
+                        Hybrid Cloud · Answered via Gemini server proxy
+                      </p>
+                    )}
+
+                    {!isUser && msg.trace && traceOpen && (
+                      <div className="mt-1.5 w-full max-w-[90%] sm:max-w-[82%] rounded-xl border border-[#27272A] bg-[#141417] p-3">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-400 font-mono tabular-nums">
+                          <span>tool: {msg.trace.toolName}</span>
+                          <span>·</span>
+                          <span>engine: {msg.trace.engine}</span>
+                          <span>·</span>
+                          <span>threshold: {Math.round(settings.confidenceThreshold * 100)}%</span>
+                        </div>
+                        <pre className="mt-2 overflow-x-auto font-mono text-[11px] text-zinc-300">
+                          {JSON.stringify(msg.trace.arguments, null, 2)}
+                        </pre>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+
+              {(isProcessing || askingGeminiId !== null) && (
+                <div className="flex items-center gap-2 py-1 text-xs font-mono">
+                  <TextShimmer>Thinking...</TextShimmer>
+                </div>
+              )}
+
+              <div ref={feedEndRef} />
+            </div>
+
+            {/* Composer Deck (Attached Vision Thumbnail + Quick Actions + Pill Input) */}
+            <div className="rounded-2xl border border-[#27272A] bg-[#141417] p-3.5">
+              {/* Attached Vision Context Preview (matching reference thumbnail strip) */}
+              {attachedVision && (
+                <div className="mb-3 border-b border-[#27272A] pb-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={attachedVision.imageUrl}
+                        alt="Attached Mirage vision scan"
+                        referrerPolicy="no-referrer"
+                        className="h-14 w-14 rounded-xl border border-[#27272A] object-cover shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+                          <ScanEye className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                          <span>Mirage Vision Attached</span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-zinc-400 line-clamp-2">
+                          {attachedVision.sceneSummary}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onDismissVision}
+                      aria-label="Remove attached vision scan"
+                      className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-zinc-500 hover:bg-[#1C1C21] hover:text-zinc-100 shrink-0"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {['Create checklist from scan', 'Log receipt expense', 'Read all OCR text'].map(
+                      (suggestion) => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          onClick={() => onSendPrompt(suggestion, 'local-needle3')}
+                          className="min-h-[34px] rounded-full border border-[#27272A] bg-[#09090B] px-3 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-50 whitespace-nowrap"
+                        >
+                          {suggestion}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Morphing Add Note Inline Card */}
+              <MorphingAddNoteCard
+                isOpen={isAddNoteOpen}
+                onOpenChange={setIsAddNoteOpen}
+                onSubmitNote={(noteText) =>
+                  onSendPrompt(`Add note: ${noteText}`, 'local-needle3')
+                }
+              />
+
+              {/* Quick Actions */}
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-2.5">
+                {QUICK_ACTIONS.map((chip) => {
+                  if (chip.label === 'Add Note') {
+                    if (isAddNoteOpen) return null;
+                    return (
+                      <motion.button
+                        key={chip.label}
+                        layoutId="morph-add-note-card"
+                        transition={MORPH_SPRING}
+                        type="button"
+                        onClick={() => {
+                          void nativeBridge.haptic('light');
+                          setIsAddNoteOpen(true);
+                        }}
+                        className="min-h-[34px] rounded-full border border-[#27272A] bg-[#09090B] px-3 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:text-zinc-50 whitespace-nowrap shrink-0"
+                      >
+                        {chip.label}
+                      </motion.button>
+                    );
+                  }
+                  return (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => applyQuickAction(chip.prompt)}
+                      className="min-h-[34px] rounded-full border border-[#27272A] bg-[#09090B] px-3 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-500 hover:text-zinc-50 whitespace-nowrap shrink-0"
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {(isListening || isTranscribing) && (
+                <div className="mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#27272A] bg-[#09090B] px-3.5 py-2 text-xs">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <TextShimmer>
+                      {isTranscribing ? 'Thinking...' : 'Whistle listening...'}
+                    </TextShimmer>
+                    {isListening && liveCaption && !liveCaption.toLowerCase().includes('listening') && (
+                      <span className="truncate text-zinc-400">· {liveCaption}</span>
+                    )}
+                  </div>
+                  {isListening && (
+                    <button
+                      type="button"
+                      onClick={stopListening}
+                      className="font-semibold text-zinc-100 underline underline-offset-4 shrink-0"
+                    >
+                      Stop
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Sleek Pill Input Bar matching reference Screen 01 */}
+              <form
+                onSubmit={handleSubmit}
+                className="flex items-center gap-2 rounded-full border border-[#27272A] bg-[#09090B] p-1.5 pl-4 focus-within:border-zinc-500 transition-colors"
+              >
+                <label htmlFor="agent-prompt-input" className="sr-only">
+                  Ask offline assistant
+                </label>
+                <input
+                  ref={inputRef}
+                  id="agent-prompt-input"
+                  type="text"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="Ask Agent or type prompt…"
+                  className="min-h-[42px] flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => (isListening ? stopListening() : startListening())}
+                  aria-label={isListening ? 'Stop voice capture' : 'Start Whistle voice input'}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full border transition-colors shrink-0 ${
+                    isListening
+                      ? 'border-sky-400 bg-sky-400/15 text-sky-300'
+                      : 'border-[#27272A] bg-[#141417] text-zinc-300 hover:border-zinc-500 hover:text-zinc-50'
+                  }`}
+                >
+                  {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                </button>
+                <button
+                  type="submit"
+                  disabled={!input.trim() || isProcessing}
+                  aria-label="Send message"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-zinc-100 text-[#09090B] transition-colors hover:bg-white disabled:opacity-30 shrink-0"
+                >
+                  <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
+                </button>
+              </form>
+            </div>
+          </>
+        )}
       </section>
 
-      {/* Saved Offline Workspace Panel (Notes, Checklists, Timers, Extracted JSON) */}
+      {/* Saved Offline Workspace Panel */}
       <aside
         aria-label="Offline saved items"
         className={`${
           mobileWorkspaceOpen ? 'block' : 'hidden'
-        } lg:block rounded-2xl border border-[#222228] bg-[#111115] p-4`}
+        } lg:block rounded-2xl border border-[#27272A] bg-[#141417] p-4`}
       >
         <div className="flex items-center justify-between">
           <h2 className="font-display text-sm font-semibold text-zinc-100">Offline Vault</h2>
-          <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
-            IndexedDB
-          </span>
+          <span className="font-mono text-[11px] text-zinc-500 tabular-nums">IndexedDB</span>
         </div>
 
         <div
           role="tablist"
           aria-label="Vault sections"
-          className="mt-3 grid grid-cols-4 gap-1 rounded-xl bg-[#09090B] p-1"
+          className="mt-3 grid grid-cols-4 gap-1 rounded-xl border border-[#27272A] bg-[#09090B] p-1"
         >
           {(
             [
@@ -593,28 +848,28 @@ export function AgentTab({
               role="tab"
               aria-selected={drawerTab === t.id}
               onClick={() => setDrawerTab(t.id)}
-              className={`min-h-[38px] rounded-lg px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`min-h-[36px] rounded-lg px-1.5 text-xs font-medium transition-colors whitespace-nowrap tabular-nums ${
                 drawerTab === t.id
-                  ? 'bg-[#1C1C22] text-teal-400'
+                  ? 'bg-[#222227] text-zinc-50'
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              {t.label} <span className="font-mono text-[10px] opacity-80">{t.count}</span>
+              {t.label} <span className="font-mono text-[10px] text-zinc-400">{t.count}</span>
             </button>
           ))}
         </div>
 
-        <div className="mt-3 space-y-2.5 max-h-[520px] overflow-y-auto pr-0.5">
+        <div className="mt-3 space-y-2.5 max-h-[540px] overflow-y-auto pr-0.5">
           {drawerTab === 'notes' &&
             (notes.length === 0 ? (
-              <p className="py-6 text-center text-xs text-zinc-500">
+              <p className="py-8 text-center text-xs text-zinc-500">
                 No notes yet. Type "Add note: …" to save one offline.
               </p>
             ) : (
               notes.map((n) => (
                 <div
                   key={n.id}
-                  className="rounded-xl border border-[#23232A] bg-[#0B0B0E] p-3"
+                  className="rounded-xl border border-[#27272A] bg-[#09090B] p-3"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <h3 className="font-display text-xs font-semibold text-zinc-100">
@@ -624,13 +879,15 @@ export function AgentTab({
                       type="button"
                       onClick={() => onDeleteNote(n.id)}
                       aria-label={`Delete note ${n.title}`}
-                      className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-[#1A1A20] hover:text-zinc-200 shrink-0"
+                      className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-[#1C1C21] hover:text-zinc-200 shrink-0"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <p className="mt-1 text-xs leading-relaxed text-zinc-400">{n.body}</p>
-                  <p className="mt-2 font-mono text-[10px] text-zinc-500">
+                  <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-zinc-400">
+                    {n.body}
+                  </p>
+                  <p className="mt-2 font-mono text-[10px] text-zinc-500 tabular-nums">
                     {new Date(n.createdAt).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -643,7 +900,7 @@ export function AgentTab({
 
           {drawerTab === 'checklists' &&
             (checklists.length === 0 ? (
-              <p className="py-6 text-center text-xs text-zinc-500">
+              <p className="py-8 text-center text-xs text-zinc-500">
                 No checklists yet. Ask Needle 3 to create a shopping or packing list.
               </p>
             ) : (
@@ -652,7 +909,7 @@ export function AgentTab({
                 return (
                   <div
                     key={cl.id}
-                    className="rounded-xl border border-[#23232A] bg-[#0B0B0E] p-3"
+                    className="rounded-xl border border-[#27272A] bg-[#09090B] p-3"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -667,7 +924,7 @@ export function AgentTab({
                         type="button"
                         onClick={() => onDeleteChecklist(cl.id)}
                         aria-label={`Delete checklist ${cl.title}`}
-                        className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-[#1A1A20] hover:text-zinc-200"
+                        className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-[#1C1C21] hover:text-zinc-200"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -678,10 +935,10 @@ export function AgentTab({
                           <button
                             type="button"
                             onClick={() => onToggleChecklistItem(cl.id, item.id)}
-                            className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-1 text-left text-xs text-zinc-300 hover:bg-[#17171D]"
+                            className="flex min-h-[34px] w-full items-center gap-2 rounded-lg px-1 text-left text-xs text-zinc-300 hover:bg-[#141417]"
                           >
                             {item.done ? (
-                              <CheckSquare className="h-4 w-4 text-teal-400 shrink-0" />
+                              <CheckSquare className="h-4 w-4 text-emerald-400 shrink-0" />
                             ) : (
                               <Square className="h-4 w-4 text-zinc-500 shrink-0" />
                             )}
@@ -699,29 +956,29 @@ export function AgentTab({
 
           {drawerTab === 'records' &&
             (records.length === 0 ? (
-              <p className="py-6 text-center text-xs text-zinc-500">
+              <p className="py-8 text-center text-xs text-zinc-500">
                 No extracted records yet. Try "Spent $14.50 on lunch" or "Extract task: renew passport tomorrow".
               </p>
             ) : (
               records.map((rec) => (
                 <div
                   key={rec.id}
-                  className="rounded-xl border border-[#23232A] bg-[#0B0B0E] p-3"
+                  className="rounded-xl border border-[#27272A] bg-[#09090B] p-3"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-teal-400">
-                      {rec.title} · {rec.kind}
+                    <span className="text-xs font-semibold text-zinc-100">
+                      {rec.title} · <span className="text-zinc-400">{rec.kind}</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => onDeleteRecord(rec.id)}
                       aria-label={`Delete record ${rec.title}`}
-                      className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-[#1A1A20] hover:text-zinc-200"
+                      className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 hover:bg-[#1C1C21] hover:text-zinc-200"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <pre className="mt-2 overflow-x-auto rounded-lg bg-[#141418] p-2 font-mono text-[10px] text-zinc-300">
+                  <pre className="mt-2 overflow-x-auto rounded-lg border border-[#27272A] bg-[#141417] p-2 font-mono text-[10px] text-zinc-300">
                     {JSON.stringify(rec.payload, null, 2)}
                   </pre>
                 </div>
@@ -730,18 +987,18 @@ export function AgentTab({
 
           {drawerTab === 'timers' &&
             (timers.length === 0 ? (
-              <p className="py-6 text-center text-xs text-zinc-500">
+              <p className="py-8 text-center text-xs text-zinc-500">
                 No active timers. Try "Set timer for 2 minutes".
               </p>
             ) : (
               timers.map((t) => (
                 <div
                   key={t.id}
-                  className="flex items-center justify-between rounded-xl border border-[#23232A] bg-[#0B0B0E] p-3"
+                  className="flex items-center justify-between rounded-xl border border-[#27272A] bg-[#09090B] p-3"
                 >
                   <div>
                     <p className="text-xs font-medium text-zinc-200">{t.label}</p>
-                    <p className="font-mono text-base font-bold text-teal-400 tabular-nums">
+                    <p className="font-mono text-base font-bold text-zinc-50 tabular-nums">
                       {formatDuration(t.remainingSec)}
                     </p>
                   </div>
@@ -749,7 +1006,7 @@ export function AgentTab({
                     type="button"
                     onClick={() => onToggleTimer(t.id)}
                     aria-label={t.status === 'running' ? `Pause ${t.label}` : `Resume ${t.label}`}
-                    className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-[#292932] bg-[#16161C] text-zinc-200"
+                    className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl border border-[#27272A] bg-[#141417] text-zinc-200 hover:border-zinc-500"
                   >
                     {t.status === 'running' ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                   </button>

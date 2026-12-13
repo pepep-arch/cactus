@@ -4,15 +4,22 @@
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-amoled-bg: #09090b;
+  --color-amoled-card: #141417;
+  --color-amoled-elevated: #1c1c21;
+  --color-amoled-border: #27272a;
 }
 
 @layer base {
   html {
     background-color: #09090b;
-    color: #f4f4f5;
+    color: #fafafa;
     font-family: var(--font-sans);
     letter-spacing: 0.005em;
     color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   body {

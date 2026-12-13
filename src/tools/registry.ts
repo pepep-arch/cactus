@@ -1,10 +1,12 @@
-import type { AppTab, VisionScanResult } from '../types';
+import type { AppTab, PhoneControlActionType, VisionScanResult } from '../types';
 import { matchEmergencyIntent } from '../data/emergencyPlaybooks';
+import { matchSurvivalIntent } from '../data/survivalManual';
 
 export interface LocalToolDefinition {
   name: string;
   description: string;
   parameters: Record<string, string>;
+  elevated?: boolean;
 }
 
 export interface NeedleToolCallResult {
@@ -13,6 +15,13 @@ export interface NeedleToolCallResult {
   arguments: Record<string, unknown>;
   replyText: string;
   needsCloudFallback: boolean;
+  requiresConfirmation?: boolean;
+  phoneAction?: {
+    actionType: PhoneControlActionType;
+    title: string;
+    description: string;
+    isSafeAction: boolean;
+  };
 }
 
 export const LOCAL_TOOL_REGISTRY: LocalToolDefinition[] = [
@@ -51,11 +60,40 @@ export const LOCAL_TOOL_REGISTRY: LocalToolDefinition[] = [
     description: 'Answer questions or extract structured items from an attached Mirage Vision JSON record.',
     parameters: { query: 'string', summary: 'string', extractedItems: 'string[]' },
   },
+  {
+    name: 'take_screenshot',
+    description: 'Capture the Android phone screen via Shizuku/Termux bridge.',
+    parameters: { runMirage: 'boolean' },
+    elevated: true,
+  },
+  {
+    name: 'place_call',
+    description: 'Place a phone call via Shizuku/Termux bridge after confirmation.',
+    parameters: { target: 'string' },
+    elevated: true,
+  },
+  {
+    name: 'send_message',
+    description: 'Draft or send an SMS/message via Shizuku/Termux bridge after confirmation.',
+    parameters: { recipient: 'string', body: 'string' },
+    elevated: true,
+  },
+  {
+    name: 'launch_app',
+    description: 'Launch an installed Android app via Shizuku/Termux bridge.',
+    parameters: { appName: 'string' },
+    elevated: true,
+  },
+  {
+    name: 'ui_action',
+    description: 'Perform an elevated UI tap, swipe, or text input via Shizuku bridge.',
+    parameters: { operation: '"tap" | "swipe" | "type"', target: 'string', text: 'string?' },
+    elevated: true,
+  },
 ];
 
 /**
  * Safe recursive-descent arithmetic evaluator (no eval / Function).
- * Supports +, -, *, /, %, parentheses, and decimals.
  */
 export function evaluateSafeMath(expr: string): number | null {
   const cleaned = expr
@@ -235,7 +273,7 @@ export function tryUnitConversion(input: string): UnitConversionResult | null {
 }
 
 function normalizeUnit(u: string): string | null {
-  if (u.startsWith('km') || u.startsWith('kilo') && u.includes('m')) return 'km';
+  if (u.startsWith('km') || (u.startsWith('kilo') && u.includes('m'))) return 'km';
   if (u === 'mi' || u.startsWith('mile')) return 'mi';
   if (u === 'kg' || u.startsWith('kilogram')) return 'kg';
   if (u.startsWith('lb') || u.startsWith('pound')) return 'lb';
@@ -309,9 +347,10 @@ export function runNeedleToolRouter(
   // 1. Vision JSON context Q&A or extraction
   if (attachedVision) {
     const ocrCombined = attachedVision.ocrBlocks.map((b) => b.text).join('\n');
-    const objLabels = attachedVision.objects.map((o) => `${o.label} (${Math.round(o.confidence * 100)}%)`);
+    const objLabels = attachedVision.objects.map(
+      (o) => `${o.label} (${Math.round(o.confidence * 100)}%)`
+    );
 
-    // Check if user wants to create a checklist or extract expense from the scanned image
     if (/\b(checklist|list|grocer|items|tasks?)\b/.test(lower) && attachedVision.ocrBlocks.length > 0) {
       const lines = ocrCombined
         .split(/[\n•\-]+/)
@@ -376,7 +415,6 @@ export function runNeedleToolRouter(
       };
     }
 
-    // Complex open-ended vision question -> medium/low confidence so user can optionally ask Gemini
     const isComplexQuestion = /\b(why|explain|compare|suggest|recipe|recommend|diagnose|how should)\b/.test(lower);
     const conf = isComplexQuestion ? 0.52 : 0.86;
     return {
@@ -389,17 +427,42 @@ export function runNeedleToolRouter(
         objects: objLabels,
       },
       replyText: `${attachedVision.sceneSummary} Detected: ${objLabels.join(', ')}.${
-        ocrCombined ? ` Visible text includes: "${ocrCombined.slice(0, 110)}${ocrCombined.length > 110 ? '…' : ''}".` : ''
+        ocrCombined
+          ? ` Visible text includes: "${ocrCombined.slice(0, 110)}${ocrCombined.length > 110 ? '…' : ''}".`
+          : ''
       }`,
       needsCloudFallback: conf < confidenceThreshold,
     };
   }
 
-  // 2. Cross-tab emergency routing (NEVER AI medical instructions—jumps straight to verified card!)
+  // 2. Cross-tab emergency & survival routing (NEVER AI instructions—jumps straight to verified card/chapter!)
+  const survivalMatch = matchSurvivalIntent(trimmed);
+  if (
+    survivalMatch &&
+    /\b(purify|purification|sodis|ors|oral rehydration|rehydration|boil water|filter water|morse|shadow stick|sun compass|polaris|cyclone|flood|flooding|heatwave|lightning|go-bag|go bag|72-hour|72 hour|power outage|blackout|grid down|carbon monoxide|generator|wound irrigation|splint|sling|latrine|sanitation|survival manual|survival)\b/.test(
+      lower
+    )
+  ) {
+    return {
+      toolName: 'cross_tab_action',
+      confidence: survivalMatch.confidence,
+      arguments: {
+        targetTab: 'emergency' as AppTab,
+        survivalChapterId: survivalMatch.chapterId,
+        matchedKeyword: survivalMatch.matchedKeyword,
+        safetyNotice: 'Routed to verified offline Survival Manual chapter (zero AI generation).',
+      },
+      replyText: `Opening the offline Survival Manual chapter for "${survivalMatch.matchedKeyword}" (100% hardcoded field reference).`,
+      needsCloudFallback: false,
+    };
+  }
+
   const emergencyIntent = matchEmergencyIntent(trimmed);
   if (
     emergencyIntent.type === 'playbook' &&
-    /\b(emergency|help|protocol|first aid|cpr|bleeding|choking|burn|burns|heatstroke|earthquake|fire|unresponsive)\b/.test(lower)
+    /\b(emergency|help|protocol|first aid|cpr|bleeding|choking|burn|burns|snake|bite|heatstroke|fever|vomit|faint|sugar|fracture|sprain|allergic|anaphylaxis|earthquake|fire|unresponsive)\b/.test(
+      lower
+    )
   ) {
     return {
       toolName: 'cross_tab_action',
@@ -409,13 +472,119 @@ export function runNeedleToolRouter(
         playbookId: emergencyIntent.playbookId,
         safetyNotice: 'Routed to verified offline emergency playbook (zero AI generation).',
       },
-      replyText: `Opening the verified offline emergency playbook immediately. Medical and emergency instructions are never AI-generated.`,
+      replyText: `Opening the verified offline emergency guide immediately. Medical and emergency instructions are never AI-generated.`,
       needsCloudFallback: false,
     };
   }
 
-  // 3. Cross-tab Vision / System navigation
-  if (/\b(open|launch|start|go to|switch to)\s+(?:the\s+)?(vision|camera|scanner|mirage)\b/.test(lower) || /^scan\b/.test(lower)) {
+  // 3. Elevated Shizuku / Termux Phone-Control Tools (Always require Confirm / Cancel unless safe + auto-approved)
+  if (/\b(take\s+(?:a\s+)?screenshot|screenshot|capture\s+(?:phone\s+)?screen)\b/.test(lower)) {
+    return {
+      toolName: 'take_screenshot',
+      confidence: 0.96,
+      arguments: { runMirage: /\b(ocr|mirage|read|scan)\b/.test(lower) },
+      replyText: 'Ready to capture the phone screen via the Shizuku bridge.',
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'take_screenshot',
+        title: 'Take Phone Screenshot',
+        description: 'Capture the current Android screen via Shizuku/Termux bridge.',
+        isSafeAction: true,
+      },
+    };
+  }
+
+  const callMatch = trimmed.match(/^(?:place\s+(?:a\s+)?call\s+to|call|dial)\s+(.+)$/i);
+  if (callMatch && !/\b(112|911)\b/.test(lower)) {
+    const target = callMatch[1].trim();
+    return {
+      toolName: 'place_call',
+      confidence: 0.94,
+      arguments: { target },
+      replyText: `Prepared elevated phone call request to ${target}. Confirm below to execute via Shizuku.`,
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'place_call',
+        title: `Place Call to ${target}`,
+        description: `Initiate an outgoing voice call to "${target}" via the local Shizuku bridge.`,
+        isSafeAction: false,
+      },
+    };
+  }
+
+  const msgMatch = trimmed.match(
+    /^(?:draft|send)\s+(?:a\s+)?(?:message|sms|text)\s+(?:to\s+)?([^:]+?)(?:\s*(?::|saying|that)\s+(.+))?$/i
+  );
+  if (msgMatch || /^(?:text|message)\s+\S+/i.test(trimmed)) {
+    const recipient = msgMatch?.[1]?.trim() || trimmed.replace(/^(?:text|message)\s+/i, '').split(/\s+/)[0] || 'Contact';
+    const body =
+      msgMatch?.[2]?.trim() ||
+      trimmed.replace(/^(?:draft|send|text|message)\s+(?:a\s+)?(?:message|sms|text)?\s*(?:to\s+)?\S+\s*/i, '').trim() ||
+      'Running 5 minutes late.';
+    return {
+      toolName: 'send_message',
+      confidence: 0.93,
+      arguments: { recipient, body },
+      replyText: `Prepared message draft for ${recipient}. Review and confirm before sending via Shizuku.`,
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'send_message',
+        title: `Message ${recipient}`,
+        description: `Draft/send via Shizuku: "${body}"`,
+        isSafeAction: false,
+      },
+    };
+  }
+
+  const launchMatch = trimmed.match(
+    /^(?:launch|open\s+app|start\s+app)\s+(.+)$/i
+  );
+  if (launchMatch && !/\b(vision|camera|scanner|mirage|emergency|sos|ice|system)\b/.test(lower)) {
+    const appName = launchMatch[1].replace(/\bapp\b/i, '').trim();
+    return {
+      toolName: 'launch_app',
+      confidence: 0.94,
+      arguments: { appName },
+      replyText: `Prepared elevated app launch for ${appName}. Confirm below to run via Shizuku.`,
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'launch_app',
+        title: `Launch ${appName}`,
+        description: `Open "${appName}" on Android via Shizuku bridge.`,
+        isSafeAction: false,
+      },
+    };
+  }
+
+  const uiMatch = trimmed.match(/^(?:ui\s+)?(tap|swipe|type)\s+(.+)$/i);
+  if (uiMatch) {
+    const operation = uiMatch[1].toLowerCase() as 'tap' | 'swipe' | 'type';
+    const target = uiMatch[2].trim();
+    return {
+      toolName: 'ui_action',
+      confidence: 0.91,
+      arguments: { operation, target },
+      replyText: `Prepared elevated UI ${operation} action ("${target}"). Confirm before injecting input via Shizuku.`,
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'ui_action',
+        title: `UI ${operation.toUpperCase()}: ${target}`,
+        description: `Execute Shizuku Accessibility/Input ${operation} targeting "${target}".`,
+        isSafeAction: false,
+      },
+    };
+  }
+
+  // 4. Cross-tab Vision / Emergency / System navigation
+  if (
+    /\b(open|launch|start|go to|switch to)\s+(?:the\s+)?(vision|camera|scanner|mirage)\b/.test(lower) ||
+    /^scan\b/.test(lower)
+  ) {
     return {
       toolName: 'cross_tab_action',
       confidence: 0.94,
@@ -435,7 +604,7 @@ export function runNeedleToolRouter(
     };
   }
 
-  // 4. Countdown Timers & Reminders
+  // 5. Countdown Timers & Reminders
   if (/\b(timer|countdown|alarm|remind me in|set .* for)\b/.test(lower)) {
     const durationSec = parseDurationSeconds(trimmed) ?? 300;
     const labelMatch = trimmed.match(/(?:for|to|called|named|label)\s+["']?([^"'\n]+?)["']?$/i);
@@ -458,7 +627,7 @@ export function runNeedleToolRouter(
     };
   }
 
-  // 5. Unit Conversions & Math
+  // 6. Unit Conversions & Math
   const unitConversion = tryUnitConversion(trimmed);
   if (unitConversion) {
     return {
@@ -494,7 +663,7 @@ export function runNeedleToolRouter(
     }
   }
 
-  // 6. Structured Expense or Task Extraction
+  // 7. Structured Expense or Task Extraction
   const expenseMatch = trimmed.match(
     /(?:spent|paid|expense|bought|cost)\s+.*?(\$|\€|\£|usd|eur|inr)?\s*(\d+(?:\.\d{1,2})?)/i
   );
@@ -505,7 +674,7 @@ export function runNeedleToolRouter(
     const currency = currencySymbol === '€' ? 'EUR' : currencySymbol === '£' ? 'GBP' : 'USD';
     const category = /coffee|lunch|dinner|food|cafe|grocery|groceries|breakfast/.test(lower)
       ? 'Food & Drink'
-      : /uber|taxi|bus|train|fuel|gas|flight|parking/.test(lower)
+      : /uber|taxi|bus|train|fuel|gas|flight|parking|metro|ride/.test(lower)
       ? 'Transport'
       : /med|pharmacy|doctor|clinic|first aid/.test(lower)
       ? 'Health'
@@ -539,7 +708,9 @@ export function runNeedleToolRouter(
       : /\b(low|later|someday)\b/.test(lower)
       ? 'low'
       : 'medium';
-    const dueMatch = trimmed.match(/\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week)\b/i);
+    const dueMatch = trimmed.match(
+      /\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week)\b/i
+    );
     const due = dueMatch ? dueMatch[1].toLowerCase() : 'unscheduled';
 
     return {
@@ -560,7 +731,7 @@ export function runNeedleToolRouter(
     };
   }
 
-  // 7. Checklists
+  // 8. Checklists
   if (/\b(checklist|shopping list|packing list|grocery list|list of)\b/.test(lower)) {
     const bodyPart = trimmed
       .replace(/^.*?(?:checklist|shopping list|packing list|grocery list|list of)\s*(?:for|with|:|-)?\s*/i, '')
@@ -588,7 +759,7 @@ export function runNeedleToolRouter(
     };
   }
 
-  // 8. Notes
+  // 9. Notes
   if (/\b(note|remember|jot down|save that|write down|memo)\b/.test(lower)) {
     const body = trimmed
       .replace(/^(?:add\s+a?\s*note|create\s+a?\s*note|take\s+a?\s*note|note|remember|jot\s+down|save\s+that|write\s+down|memo)\s*(?:that|:|-)?\s*/i, '')
@@ -607,7 +778,7 @@ export function runNeedleToolRouter(
     };
   }
 
-  // 9. Low-confidence general/complex prompt -> flags optional Hybrid Cloud fallback
+  // 10. Low-confidence fallback
   const confidence = 0.44;
   return {
     toolName: 'local_fallback',
@@ -615,10 +786,11 @@ export function runNeedleToolRouter(
     arguments: {
       query: trimmed,
       matchedTools: [],
-      suggestion: 'Rephrase as a Note, Checklist, Timer, Calculation, or Expense — or use Hybrid Cloud when online.',
+      suggestion:
+        'Rephrase as a Note, Checklist, Timer, Calculation, Phone Action (Take Screenshot, Call, Message, Launch App) — or use Hybrid Cloud when online.',
     },
     replyText:
-      'Needle 3 did not match a high-confidence local device tool for this request. Try starting with "Add note…", "Set timer for 5 min", "Create checklist…", a math/unit conversion, or enable Hybrid Cloud Mode in System when online.',
+      'Needle 3 did not match a high-confidence local device tool for this request. Try a Note, Checklist, Timer, Unit Conversion, or Shizuku phone action (Take screenshot, Call, Launch app), or enable Hybrid Cloud Mode in System.',
     needsCloudFallback: confidence < confidenceThreshold,
   };
 }

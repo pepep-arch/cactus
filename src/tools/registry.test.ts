@@ -54,11 +54,48 @@ test('Needle 3 router dispatches notes, checklists, timers, expenses, and low-co
   assert.equal(unknown.needsCloudFallback, true);
 });
 
-test('Emergency deterministic voice router matches playbooks and SOS triggers with 0ms fallback', () => {
-  assert.equal(matchEmergencyIntent('Someone is choking').type, 'playbook');
+test('Needle 3 router recognizes all 5 elevated Shizuku phone-control tools with confirmation flags', () => {
+  const shot = runNeedleToolRouter('Take a screenshot');
+  assert.equal(shot.toolName, 'take_screenshot');
+  assert.equal(shot.requiresConfirmation, true);
+  assert.equal(shot.phoneAction?.isSafeAction, true);
+
+  const call = runNeedleToolRouter('Call Sam Morgan');
+  assert.equal(call.toolName, 'place_call');
+  assert.equal(call.requiresConfirmation, true);
+  assert.equal(call.phoneAction?.isSafeAction, false);
+
+  const msg = runNeedleToolRouter('Send message to Priya: On my way now');
+  assert.equal(msg.toolName, 'send_message');
+  assert.equal(msg.requiresConfirmation, true);
+  assert.equal(msg.arguments.recipient, 'Priya');
+
+  const launch = runNeedleToolRouter('Launch Maps');
+  assert.equal(launch.toolName, 'launch_app');
+  assert.equal(launch.requiresConfirmation, true);
+  assert.equal(launch.arguments.appName, 'Maps');
+
+  const ui = runNeedleToolRouter('Tap Join button');
+  assert.equal(ui.toolName, 'ui_action');
+  assert.equal(ui.requiresConfirmation, true);
+  assert.equal(ui.arguments.operation, 'tap');
+});
+
+test('Emergency deterministic voice router matches expanded playbooks and SOS triggers', () => {
   const choking = matchEmergencyIntent('Someone is choking');
+  assert.equal(choking.type, 'playbook');
   if (choking.type === 'playbook') {
     assert.equal(choking.playbookId, 'choking');
+  }
+  const snake = matchEmergencyIntent('Snake bite on leg');
+  assert.equal(snake.type, 'playbook');
+  if (snake.type === 'playbook') {
+    assert.equal(snake.playbookId, 'snake_bite');
+  }
+  const allergy = matchEmergencyIntent('Severe allergic reaction swelling');
+  assert.equal(allergy.type, 'playbook');
+  if (allergy.type === 'playbook') {
+    assert.equal(allergy.playbookId, 'allergic_reaction');
   }
   assert.equal(matchEmergencyIntent('Trigger SOS siren now').type, 'siren');
   assert.equal(matchEmergencyIntent('Show my ICE medical card').type, 'ice_card');

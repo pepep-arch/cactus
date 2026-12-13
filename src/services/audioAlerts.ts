@@ -11,6 +11,10 @@ class OfflineAudioEngine {
   private sirenGain: GainNode | null = null;
   private sirenInterval: number | null = null;
   private cprInterval: number | null = null;
+  private morseTimeout: number | null = null;
+  private morseOsc: OscillatorNode | null = null;
+  private morseGain: GainNode | null = null;
+  private morseRunning = false;
 
   private getContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -78,6 +82,96 @@ class OfflineAudioEngine {
         // Ignore
       }
       this.sirenGain = null;
+    }
+  }
+
+  /**
+   * International Morse SOS (... --- ...) repeating audio + synchronized light callback.
+   * Dot = 180ms, Dash = 540ms, Intra-gap = 180ms, Letter-gap = 540ms, Word-gap = 1260ms.
+   */
+  startMorseSos(onPulse?: (isLit: boolean, symbolLabel: string) => void): boolean {
+    this.stopMorseSos();
+    const ctx = this.getContext();
+    this.morseRunning = true;
+
+    const unit = 180;
+    const sequence: Array<{ lit: boolean; ms: number; label: string }> = [
+      // S: dot dot dot
+      { lit: true, ms: unit, label: 'S (•)' },
+      { lit: false, ms: unit, label: 'S' },
+      { lit: true, ms: unit, label: 'S (• •)' },
+      { lit: false, ms: unit, label: 'S' },
+      { lit: true, ms: unit, label: 'S (• • •)' },
+      { lit: false, ms: unit * 3, label: 'Pause' },
+      // O: dash dash dash
+      { lit: true, ms: unit * 3, label: 'O (—)' },
+      { lit: false, ms: unit, label: 'O' },
+      { lit: true, ms: unit * 3, label: 'O (— —)' },
+      { lit: false, ms: unit, label: 'O' },
+      { lit: true, ms: unit * 3, label: 'O (— — —)' },
+      { lit: false, ms: unit * 3, label: 'Pause' },
+      // S: dot dot dot
+      { lit: true, ms: unit, label: 'S (•)' },
+      { lit: false, ms: unit, label: 'S' },
+      { lit: true, ms: unit, label: 'S (• •)' },
+      { lit: false, ms: unit, label: 'S' },
+      { lit: true, ms: unit, label: 'S (• • •)' },
+      { lit: false, ms: unit * 7, label: 'Word Pause' },
+    ];
+
+    if (ctx) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      this.morseOsc = osc;
+      this.morseGain = gain;
+    }
+
+    let stepIdx = 0;
+    const runStep = () => {
+      if (!this.morseRunning) return;
+      const step = sequence[stepIdx];
+      if (this.ctx && this.morseGain) {
+        const now = this.ctx.currentTime;
+        this.morseGain.gain.cancelScheduledValues(now);
+        this.morseGain.gain.setTargetAtTime(step.lit ? 0.28 : 0.0001, now, 0.008);
+      }
+      onPulse?.(step.lit, step.label);
+      stepIdx = (stepIdx + 1) % sequence.length;
+      this.morseTimeout = window.setTimeout(runStep, step.ms);
+    };
+
+    runStep();
+    return true;
+  }
+
+  stopMorseSos(): void {
+    this.morseRunning = false;
+    if (this.morseTimeout !== null) {
+      clearTimeout(this.morseTimeout);
+      this.morseTimeout = null;
+    }
+    if (this.morseOsc) {
+      try {
+        this.morseOsc.stop();
+        this.morseOsc.disconnect();
+      } catch {
+        // Already stopped
+      }
+      this.morseOsc = null;
+    }
+    if (this.morseGain) {
+      try {
+        this.morseGain.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.morseGain = null;
     }
   }
 

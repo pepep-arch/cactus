@@ -90,7 +90,8 @@ class CactusWorkerClient {
 
   runMirage(payload: {
     imageUrl: string;
-    presetId?: 'desk' | 'medkit' | 'custom';
+    presetId?: 'desk' | 'medkit' | 'phonescreen' | 'custom';
+    source?: 'camera' | 'gallery' | 'sample' | 'phone-screen';
     width: number;
     height: number;
     avgLuminance?: number;

@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import type {
   AgentMessage,
   AppSettings,
   AppTab,
+  AutomationWorkflow,
+  BridgeConnectionStatus,
   ChecklistItem,
   EngineMode,
   IceMedicalCard,
+  MedicalReportFile,
   ModelAssetInfo,
   NoteItem,
+  PendingPhoneAction,
   StructuredRecord,
+  TelegramBotConfig,
   TimerItem,
+  ToolExecutionLog,
   VisionScanResult,
 } from './types';
 import { cactusClient } from './services/cactusClient';
 import { offlineStorage } from './services/storage';
 import { offlineAudio } from './services/audioAlerts';
+import { shizukuBridge } from './services/shizukuBridge';
+import { buildBackupCsv, buildBackupJsonBundle } from './utils/archiveExport';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { TopStatusBar } from './components/TopStatusBar';
 import { BottomNav } from './components/BottomNav';
@@ -26,13 +35,155 @@ import { SystemTab } from './tabs/SystemTab';
 const WELCOME_MESSAGE: AgentMessage = {
   id: 'msg-welcome',
   role: 'assistant',
-  text: 'Ready offline. Ask Needle 3 to save a note, build a checklist, start a countdown timer, convert units, extract a JSON task or expense, or open the Vision scanner.',
+  text: 'Ready offline. Ask Needle 3 to save notes, start timers, run multi-step Automations, or control your phone safely via the Shizuku bridge (with Confirm / Cancel prompts).',
   timestamp: Date.now(),
   source: 'local-needle3',
 };
 
+function triggerDownload(content: string, filename: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+let hasCompletedLaunchSplash = false;
+
+interface LaunchSplashProps {
+  onComplete: () => void;
+}
+
+function LaunchSplash({ onComplete }: LaunchSplashProps) {
+  const [stage, setStage] = useState<'ring' | 'wordmark'>('ring');
+
+  useEffect(() => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReducedMotion) {
+      const quickTimer = window.setTimeout(() => {
+        hasCompletedLaunchSplash = true;
+        onComplete();
+      }, 150);
+      return () => window.clearTimeout(quickTimer);
+    }
+
+    const morphTimer = window.setTimeout(() => {
+      setStage('wordmark');
+    }, 500);
+
+    const exitTimer = window.setTimeout(() => {
+      hasCompletedLaunchSplash = true;
+      onComplete();
+    }, 1120);
+
+    return () => {
+      window.clearTimeout(morphTimer);
+      window.clearTimeout(exitTimer);
+    };
+  }, [onComplete]);
+
+  return (
+    <motion.div
+      data-testid="launch-splash"
+      aria-hidden="true"
+      initial={{ opacity: 1 }}
+      animate={{ opacity: 1 }}
+      exit={{
+        opacity: 0,
+        pointerEvents: 'none',
+        transition: { duration: 0.38, ease: [0.4, 0, 0.2, 1] },
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black select-none"
+    >
+      <motion.div
+        exit={{
+          filter: 'blur(8px)',
+          opacity: 0,
+          scale: 1.03,
+          transition: { duration: 0.38, ease: [0.4, 0, 0.2, 1] },
+        }}
+        className="relative flex items-center justify-center"
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.58, rotate: -150, filter: 'blur(4px)' }}
+          animate={
+            stage === 'ring'
+              ? { opacity: 1, scale: 1, rotate: 0, filter: 'blur(0px)' }
+              : { opacity: 0, scale: 0.78, rotate: 42, filter: 'blur(6px)' }
+          }
+          transition={
+            stage === 'ring'
+              ? { duration: 0.46, ease: [0.16, 1, 0.3, 1] }
+              : { duration: 0.2, ease: [0.4, 0, 1, 1] }
+          }
+          className="flex items-center justify-center"
+        >
+          <svg
+            width="52"
+            height="52"
+            viewBox="0 0 52 52"
+            fill="none"
+            className="text-white"
+          >
+            <path
+              d="M 34.3 14.55 Q 42.6 20.6 39.45 30.4 Q 36.3 40.2 26 40.2 Q 15.7 40.2 12.55 30.4 Q 9.4 20.6 17.7 14.55 Q 26 8.5 34.3 14.55 Z"
+              stroke="currentColor"
+              strokeWidth="3.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </motion.div>
+
+        <motion.span
+          initial={{
+            opacity: 0,
+            scale: 0.9,
+            filter: 'blur(6px)',
+            letterSpacing: '0.04em',
+          }}
+          animate={
+            stage === 'wordmark'
+              ? {
+                  opacity: 1,
+                  scale: 1,
+                  filter: 'blur(0px)',
+                  letterSpacing: '-0.025em',
+                }
+              : {
+                  opacity: 0,
+                  scale: 0.9,
+                  filter: 'blur(6px)',
+                  letterSpacing: '0.04em',
+                }
+          }
+          transition={
+            stage === 'wordmark'
+              ? { duration: 0.32, delay: 0.12, ease: [0.16, 1, 0.3, 1] }
+              : { duration: 0.15 }
+          }
+          className="absolute font-display text-[38px] font-semibold leading-none text-white"
+        >
+          Cactus
+        </motion.span>
+      </motion.div>
+    </motion.div>
+  );
+}
+
 export default function App() {
   const isOnline = useOnlineStatus();
+  const [showSplash, setShowSplash] = useState<boolean>(() => !hasCompletedLaunchSplash);
+  const handleSplashComplete = useCallback(() => {
+    setShowSplash(false);
+  }, []);
   const [activeTab, setActiveTab] = useState<AppTab>('agent');
   const [engineMode, setEngineMode] = useState<EngineMode>('initializing');
   const [models, setModels] = useState<ModelAssetInfo[]>([
@@ -87,16 +238,41 @@ export default function App() {
   const [records, setRecords] = useState<StructuredRecord[]>(() =>
     offlineStorage.loadRecords()
   );
+  const [toolLogs, setToolLogs] = useState<ToolExecutionLog[]>(() =>
+    offlineStorage.loadToolLogs()
+  );
+  const [visionHistory, setVisionHistory] = useState<VisionScanResult[]>(() =>
+    offlineStorage.loadVisionHistory()
+  );
+  const [automations, setAutomations] = useState<AutomationWorkflow[]>(() =>
+    offlineStorage.loadAutomations()
+  );
   const [iceCard, setIceCard] = useState<IceMedicalCard>(() => offlineStorage.loadIceCard());
+  const [medicalReports, setMedicalReports] = useState<MedicalReportFile[]>([]);
+  const [survivalBookmarks, setSurvivalBookmarks] = useState<string[]>(() =>
+    offlineStorage.loadSurvivalBookmarks()
+  );
+  const [survivalChecklists, setSurvivalChecklists] = useState<Record<string, boolean>>(() =>
+    offlineStorage.loadSurvivalChecklists()
+  );
   const [settings, setSettings] = useState<AppSettings>(() => offlineStorage.loadSettings());
 
-  const [latestScan, setLatestScan] = useState<VisionScanResult | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState<BridgeConnectionStatus>('disconnected');
+  const [bridgeMessage, setBridgeMessage] = useState<string | null>(null);
+  const [runningWorkflowId, setRunningWorkflowId] = useState<string | null>(null);
+
+  const [latestScan, setLatestScan] = useState<VisionScanResult | null>(
+    () => offlineStorage.loadVisionHistory()[0] ?? null
+  );
   const [attachedVision, setAttachedVision] = useState<VisionScanResult | null>(null);
   const [requestedPlaybookId, setRequestedPlaybookId] = useState<string | null>(null);
+  const [requestedSurvivalChapterId, setRequestedSurvivalChapterId] = useState<string | null>(
+    null
+  );
   const [isProcessing, setIsProcessing] = useState(false);
   const [askingGeminiId, setAskingGeminiId] = useState<string | null>(null);
 
-  // Boot dedicated Cactus Web Worker
+  // Boot dedicated Cactus Web Worker + load IndexedDB Medical Reports + check local Shizuku bridge
   useEffect(() => {
     let active = true;
     cactusClient
@@ -110,6 +286,20 @@ export default function App() {
         if (!active) return;
         setEngineMode('simulated-demo');
       });
+
+    offlineStorage
+      .loadMedicalReports()
+      .then((loaded) => {
+        if (active) setMedicalReports(loaded);
+      })
+      .catch(() => {
+        // Keep empty state
+      });
+
+    setBridgeMessage(
+      'Local bridge idle. Tap Test Connection when your Termux/Shizuku server is running on Android; safe Demo Fallback is active in preview.'
+    );
+
     return () => {
       active = false;
     };
@@ -133,8 +323,28 @@ export default function App() {
   }, [records]);
 
   useEffect(() => {
+    void offlineStorage.saveToolLogs(toolLogs);
+  }, [toolLogs]);
+
+  useEffect(() => {
+    void offlineStorage.saveVisionHistory(visionHistory);
+  }, [visionHistory]);
+
+  useEffect(() => {
+    void offlineStorage.saveAutomations(automations);
+  }, [automations]);
+
+  useEffect(() => {
     void offlineStorage.saveIceCard(iceCard);
   }, [iceCard]);
+
+  useEffect(() => {
+    void offlineStorage.saveSurvivalBookmarks(survivalBookmarks);
+  }, [survivalBookmarks]);
+
+  useEffect(() => {
+    void offlineStorage.saveSurvivalChecklists(survivalChecklists);
+  }, [survivalChecklists]);
 
   useEffect(() => {
     void offlineStorage.saveSettings(settings);
@@ -166,11 +376,39 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [timers]);
 
-  const handleNavigateTab = useCallback((tab: AppTab, playbookId?: string) => {
-    if (playbookId) {
-      setRequestedPlaybookId(playbookId);
-    }
-    setActiveTab(tab);
+  const appendToolLog = useCallback((entry: Omit<ToolExecutionLog, 'id' | 'timestamp'>) => {
+    setToolLogs((prev) => [
+      {
+        ...entry,
+        id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: Date.now(),
+      },
+      ...prev.slice(0, 199),
+    ]);
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, [activeTab]);
+
+  const handleNavigateTab = useCallback(
+    (tab: AppTab, playbookId?: string, survivalChapterId?: string) => {
+      if (playbookId) {
+        setRequestedPlaybookId(playbookId);
+        setRequestedSurvivalChapterId(null);
+      }
+      if (survivalChapterId) {
+        setRequestedSurvivalChapterId(survivalChapterId);
+        setRequestedPlaybookId(null);
+      }
+      setActiveTab(tab);
+    },
+    []
+  );
+
+  const handleVisionScanComplete = useCallback((scan: VisionScanResult) => {
+    setLatestScan(scan);
+    setVisionHistory((prev) => [scan, ...prev.filter((s) => s.id !== scan.id)].slice(0, 20));
   }, []);
 
   const handleSendPrompt = useCallback(
@@ -193,8 +431,63 @@ export default function App() {
         );
 
         let actionCard: AgentMessage['actionCard'];
+        let pendingAction: PendingPhoneAction | undefined;
+        let finalReply = res.replyText;
 
-        if (res.toolName === 'create_note') {
+        if (res.requiresConfirmation && res.phoneAction) {
+          const canAutoRun =
+            res.phoneAction.isSafeAction && settings.bridge.autoApproveSafeActions;
+
+          if (canAutoRun) {
+            const execResult = await shizukuBridge.executePhoneAction(
+              settings.bridge,
+              res.phoneAction.actionType,
+              res.arguments
+            );
+            pendingAction = {
+              id: `pa-${Date.now()}`,
+              actionType: res.phoneAction.actionType,
+              title: res.phoneAction.title,
+              description: res.phoneAction.description,
+              isSafeAction: res.phoneAction.isSafeAction,
+              arguments: res.arguments,
+              status: 'executed',
+              executionSummary: execResult.summary,
+            };
+            finalReply = `Auto-approved safe action: ${execResult.summary}`;
+            if (res.phoneAction.actionType === 'take_screenshot' && execResult.screenshotUrl) {
+              const scan = await cactusClient.runMirage({
+                imageUrl: execResult.screenshotUrl,
+                presetId: execResult.simulated ? 'phonescreen' : 'custom',
+                source: 'phone-screen',
+                width: 1080,
+                height: 1920,
+              });
+              handleVisionScanComplete(scan);
+              setAttachedVision(scan);
+            }
+            appendToolLog({
+              prompt: text,
+              toolName: res.toolName,
+              confidence: res.confidence,
+              latencyMs: res.latencyMs,
+              engine: res.engine,
+              status: 'executed',
+              arguments: res.arguments,
+              resultSummary: execResult.summary,
+            });
+          } else {
+            pendingAction = {
+              id: `pa-${Date.now()}`,
+              actionType: res.phoneAction.actionType,
+              title: res.phoneAction.title,
+              description: res.phoneAction.description,
+              isSafeAction: res.phoneAction.isSafeAction,
+              arguments: res.arguments,
+              status: 'pending',
+            };
+          }
+        } else if (res.toolName === 'create_note') {
           const title = String(res.arguments.title || 'Quick Note');
           const body = String(res.arguments.body || text);
           const tags = Array.isArray(res.arguments.tags)
@@ -209,6 +502,16 @@ export default function App() {
           };
           setNotes((prev) => [newNote, ...prev]);
           actionCard = { type: 'note', noteId: newNote.id, title, body };
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: 'executed',
+            arguments: res.arguments,
+            resultSummary: `Saved note "${title}"`,
+          });
         } else if (res.toolName === 'create_checklist') {
           const title = String(res.arguments.title || 'Checklist');
           const rawItems = Array.isArray(res.arguments.items)
@@ -227,6 +530,16 @@ export default function App() {
           };
           setChecklists((prev) => [newCl, ...prev]);
           actionCard = { type: 'checklist', checklistId: newCl.id, title, items };
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: 'executed',
+            arguments: res.arguments,
+            resultSummary: `Created checklist "${title}" (${items.length} items)`,
+          });
         } else if (res.toolName === 'set_timer') {
           const label = String(res.arguments.label || 'Countdown Timer');
           const durationSec = Math.max(5, Number(res.arguments.durationSec || 60));
@@ -242,6 +555,16 @@ export default function App() {
           };
           setTimers((prev) => [newTimer, ...prev]);
           actionCard = { type: 'timer', timerId: newTimer.id, label, durationSec };
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: 'executed',
+            arguments: res.arguments,
+            resultSummary: `Started ${durationSec}s timer "${label}"`,
+          });
         } else if (res.toolName === 'math_unit_convert') {
           actionCard = {
             type: 'math',
@@ -249,6 +572,16 @@ export default function App() {
             result: String(res.arguments.result || ''),
             detail: String(res.arguments.detail || 'Offline computation'),
           };
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: 'executed',
+            arguments: res.arguments,
+            resultSummary: `${actionCard.expression} = ${actionCard.result}`,
+          });
         } else if (res.toolName === 'extract_structured') {
           const kind = res.arguments.kind === 'expense' ? 'expense' : 'task';
           const title = String(res.arguments.title || 'Extracted Record');
@@ -265,36 +598,79 @@ export default function App() {
           };
           setRecords((prev) => [newRec, ...prev]);
           actionCard = { type: 'structured', record: newRec };
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: 'executed',
+            arguments: res.arguments,
+            resultSummary: `Extracted ${kind}: "${title}"`,
+          });
         } else if (res.toolName === 'cross_tab_action') {
           const targetTab = (res.arguments.targetTab as AppTab) || 'vision';
           const playbookId =
             typeof res.arguments.playbookId === 'string'
               ? res.arguments.playbookId
               : undefined;
+          const survivalChapterId =
+            typeof res.arguments.survivalChapterId === 'string'
+              ? res.arguments.survivalChapterId
+              : undefined;
           actionCard = {
             type: 'cross_tab',
             targetTab,
             playbookId,
-            summary:
-              targetTab === 'emergency'
-                ? 'Open Verified Emergency Protocol'
-                : 'Open Mirage Vision Scanner',
+            survivalChapterId,
+            summary: survivalChapterId
+              ? 'Open Offline Survival Manual'
+              : targetTab === 'emergency'
+              ? 'Open Verified Emergency Protocol'
+              : 'Open Mirage Vision Scanner',
           };
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: 'executed',
+            arguments: res.arguments,
+            resultSummary: actionCard.summary,
+          });
           if (playbookId) {
             setRequestedPlaybookId(playbookId);
+            setRequestedSurvivalChapterId(null);
+          }
+          if (survivalChapterId) {
+            setRequestedSurvivalChapterId(survivalChapterId);
+            setRequestedPlaybookId(null);
           }
           window.setTimeout(() => {
             setActiveTab(targetTab);
           }, 420);
+        } else {
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: res.needsCloudFallback ? 'fallback' : 'executed',
+            arguments: res.arguments,
+            resultSummary: res.replyText.slice(0, 120),
+          });
         }
 
         const assistantMsg: AgentMessage = {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          text: res.replyText,
+          text: finalReply,
           timestamp: Date.now(),
           source: 'local-needle3',
           actionCard,
+          pendingAction,
           trace: {
             toolName: res.toolName,
             confidence: res.confidence,
@@ -309,7 +685,219 @@ export default function App() {
         setIsProcessing(false);
       }
     },
-    [attachedVision, settings.confidenceThreshold]
+    [
+      appendToolLog,
+      attachedVision,
+      handleVisionScanComplete,
+      settings.bridge,
+      settings.confidenceThreshold,
+    ]
+  );
+
+  const handleConfirmPhoneAction = useCallback(
+    async (messageId: string) => {
+      const targetMsg = messages.find((m) => m.id === messageId);
+      const pending = targetMsg?.pendingAction;
+      if (!pending || pending.status !== 'pending') return;
+
+      const execResult = await shizukuBridge.executePhoneAction(
+        settings.bridge,
+        pending.actionType,
+        pending.arguments
+      );
+
+      if (pending.actionType === 'take_screenshot' && execResult.screenshotUrl) {
+        const scan = await cactusClient.runMirage({
+          imageUrl: execResult.screenshotUrl,
+          presetId: execResult.simulated ? 'phonescreen' : 'custom',
+          source: 'phone-screen',
+          width: 1080,
+          height: 1920,
+        });
+        handleVisionScanComplete(scan);
+        setAttachedVision(scan);
+      }
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId && m.pendingAction
+            ? {
+                ...m,
+                pendingAction: {
+                  ...m.pendingAction,
+                  status: 'executed',
+                  executionSummary: execResult.summary,
+                },
+              }
+            : m
+        )
+      );
+
+      appendToolLog({
+        prompt: pending.title,
+        toolName: pending.actionType,
+        confidence: targetMsg?.trace?.confidence ?? 0.9,
+        latencyMs: targetMsg?.trace?.latencyMs ?? 12,
+        engine: engineMode === 'wasm-live' ? 'wasm-live' : 'simulated-demo',
+        status: 'confirmed',
+        arguments: pending.arguments,
+        resultSummary: execResult.summary,
+      });
+    },
+    [appendToolLog, engineMode, handleVisionScanComplete, messages, settings.bridge]
+  );
+
+  const handleCancelPhoneAction = useCallback(
+    (messageId: string) => {
+      const targetMsg = messages.find((m) => m.id === messageId);
+      const pending = targetMsg?.pendingAction;
+      if (!pending || pending.status !== 'pending') return;
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId && m.pendingAction
+            ? {
+                ...m,
+                pendingAction: {
+                  ...m.pendingAction,
+                  status: 'cancelled',
+                },
+              }
+            : m
+        )
+      );
+
+      appendToolLog({
+        prompt: pending.title,
+        toolName: pending.actionType,
+        confidence: targetMsg?.trace?.confidence ?? 0.9,
+        latencyMs: 0,
+        engine: engineMode === 'wasm-live' ? 'wasm-live' : 'simulated-demo',
+        status: 'cancelled',
+        arguments: pending.arguments,
+        resultSummary: 'Cancelled by user before execution',
+      });
+    },
+    [appendToolLog, engineMode, messages]
+  );
+
+  const handleRunWorkflow = useCallback(
+    async (wf: AutomationWorkflow) => {
+      setRunningWorkflowId(wf.id);
+      const stepSummaries: string[] = [];
+      let latestScreenshotUrl: string | null = null;
+      let latestScreenshotSimulated = true;
+      let latestOcrText = '';
+
+      try {
+        for (const step of wf.steps) {
+          if (step.kind === 'take_screenshot') {
+            const shot = await shizukuBridge.captureScreen(settings.bridge);
+            latestScreenshotUrl = shot.screenshotUrl ?? null;
+            latestScreenshotSimulated = shot.simulated;
+            stepSummaries.push(
+              shot.simulated ? 'Captured preview phone screen' : 'Captured live phone screen'
+            );
+          } else if (step.kind === 'mirage_ocr') {
+            const imgUrl =
+              latestScreenshotUrl ||
+              (await shizukuBridge.captureScreen(settings.bridge)).screenshotUrl ||
+              '';
+            const scan = await cactusClient.runMirage({
+              imageUrl: imgUrl,
+              presetId: latestScreenshotSimulated ? 'phonescreen' : 'custom',
+              source: 'phone-screen',
+              width: 1080,
+              height: 1920,
+            });
+            handleVisionScanComplete(scan);
+            setAttachedVision(scan);
+            latestOcrText = scan.ocrBlocks.map((b) => b.text).join(' · ');
+            stepSummaries.push(
+              `Mirage extracted ${scan.ocrBlocks.length} OCR blocks (${scan.objects.length} UI regions)`
+            );
+          } else if (step.kind === 'save_note') {
+            const prefix = step.config.titlePrefix || wf.name;
+            const body =
+              latestOcrText ||
+              step.config.body ||
+              `Completed automation "${wf.name}" offline at ${new Date().toLocaleTimeString()}.`;
+            const newNote: NoteItem = {
+              id: `note-auto-${Date.now()}`,
+              title: `${prefix} · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+              body,
+              createdAt: Date.now(),
+              tags: ['automation', 'offline'],
+            };
+            setNotes((prev) => [newNote, ...prev]);
+            stepSummaries.push(`Saved note "${newNote.title}"`);
+          } else if (step.kind === 'launch_app') {
+            const appName = step.config.appName || 'Calendar';
+            const res = await shizukuBridge.executePhoneAction(settings.bridge, 'launch_app', {
+              appName,
+            });
+            stepSummaries.push(res.summary);
+          } else if (step.kind === 'set_timer') {
+            const durationSec = Math.max(5, Number(step.config.durationSec || 600));
+            const label = step.config.label || wf.name;
+            const now = Date.now();
+            const newTimer: TimerItem = {
+              id: `tm-auto-${now}`,
+              label,
+              durationSec,
+              remainingSec: durationSec,
+              status: 'running',
+              createdAt: now,
+              endsAt: now + durationSec * 1000,
+            };
+            setTimers((prev) => [newTimer, ...prev]);
+            stepSummaries.push(`Started ${Math.round(durationSec / 60)}m timer "${label}"`);
+          } else if (step.kind === 'send_message') {
+            const recipient = step.config.recipient || 'Emergency Contact';
+            const body = latestOcrText || step.config.body || `Automated update from ${wf.name}`;
+            const res = await shizukuBridge.executePhoneAction(settings.bridge, 'send_message', {
+              recipient,
+              body,
+            });
+            stepSummaries.push(res.summary);
+          }
+        }
+
+        const summaryText = stepSummaries.join(' → ');
+        setAutomations((prev) =>
+          prev.map((item) =>
+            item.id === wf.id
+              ? { ...item, lastRunAt: Date.now(), lastRunSummary: summaryText }
+              : item
+          )
+        );
+
+        appendToolLog({
+          prompt: `Automation: ${wf.name}`,
+          toolName: 'run_automation',
+          confidence: 1,
+          latencyMs: 24,
+          engine: engineMode === 'wasm-live' ? 'wasm-live' : 'simulated-demo',
+          status: 'executed',
+          arguments: { workflowId: wf.id, trigger: wf.trigger, steps: wf.steps.length },
+          resultSummary: summaryText,
+        });
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `auto-msg-${Date.now()}`,
+            role: 'assistant',
+            text: `Ran automation "${wf.name}": ${summaryText}`,
+            timestamp: Date.now(),
+            source: 'automation',
+          },
+        ]);
+      } finally {
+        setRunningWorkflowId(null);
+      }
+    },
+    [appendToolLog, engineMode, handleVisionScanComplete, settings.bridge]
   );
 
   const handleAskGemini = useCallback(
@@ -378,7 +966,7 @@ export default function App() {
       {
         id: `vis-handoff-${Date.now()}`,
         role: 'assistant',
-        text: `Loaded Mirage scan (${scan.objects.length} objects, ${scan.ocrBlocks.length} OCR blocks). Ask a question about this image or tap a quick action above to extract a checklist or log an expense.`,
+        text: `Loaded Mirage scan (${scan.objects.length} objects, ${scan.ocrBlocks.length} OCR blocks). Ask a question about this capture or tap a quick action above to save a note, checklist, or expense.`,
         timestamp: Date.now(),
         source: 'local-needle3',
       },
@@ -391,25 +979,76 @@ export default function App() {
     setModels(info.models);
   }, []);
 
+  const handleTestBridge = useCallback(
+    async (overrideUrl?: string, overrideToken?: string) => {
+      setBridgeStatus('checking');
+      const health = await shizukuBridge.testConnection({
+        ...settings.bridge,
+        url: overrideUrl ?? settings.bridge.url,
+        secretToken: overrideToken ?? settings.bridge.secretToken,
+      });
+      setBridgeStatus(health.status);
+      setBridgeMessage(health.message);
+    },
+    [settings.bridge]
+  );
+
+  const handleSyncTelegram = useCallback(
+    async (nextTelegram: TelegramBotConfig) => {
+      const result = await shizukuBridge.syncTelegramConfig(settings.bridge, nextTelegram);
+      const updatedTelegram: TelegramBotConfig = {
+        ...nextTelegram,
+        syncStatus: result.status,
+        syncMessage: result.message,
+        lastSyncedAt: Date.now(),
+      };
+      setSettings((prev) => ({
+        ...prev,
+        telegram: updatedTelegram,
+      }));
+    },
+    [settings.bridge]
+  );
+
+  const handleAddMedicalReport = useCallback(async (report: MedicalReportFile) => {
+    await offlineStorage.saveMedicalReport(report);
+    setMedicalReports((prev) => [report, ...prev]);
+  }, []);
+
+  const handleDeleteMedicalReport = useCallback(async (id: string) => {
+    await offlineStorage.deleteMedicalReport(id);
+    setMedicalReports((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
+  const handleExportCsv = useCallback(() => {
+    const csv = buildBackupCsv({
+      toolLogs,
+      visionRecords: visionHistory,
+      notes,
+    });
+    triggerDownload(
+      csv,
+      `cactus-field-archive-${new Date().toISOString().slice(0, 10)}.csv`,
+      'text/csv;charset=utf-8'
+    );
+  }, [notes, toolLogs, visionHistory]);
+
   const handleExportJson = useCallback(() => {
-    const bundle = offlineStorage.createExportBundle({
+    const bundle = buildBackupJsonBundle({
       notes,
       checklists,
       structuredRecords: records,
+      toolLogs,
+      visionRecords: visionHistory,
+      automations,
       iceCard,
     });
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cactus-field-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, [checklists, iceCard, notes, records]);
+    triggerDownload(
+      JSON.stringify(bundle, null, 2),
+      `cactus-field-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      'application/json'
+    );
+  }, [automations, checklists, iceCard, notes, records, toolLogs, visionHistory]);
 
   const handleImportJson = useCallback((jsonText: string) => {
     try {
@@ -417,10 +1056,13 @@ export default function App() {
       if (bundle.notes.length > 0) setNotes(bundle.notes);
       if (bundle.checklists.length > 0) setChecklists(bundle.checklists);
       if (bundle.structuredRecords.length > 0) setRecords(bundle.structuredRecords);
+      if (bundle.toolLogs.length > 0) setToolLogs(bundle.toolLogs);
+      if (bundle.visionRecords.length > 0) setVisionHistory(bundle.visionRecords);
+      if (bundle.automations.length > 0) setAutomations(bundle.automations);
       setIceCard(bundle.iceCard);
       return {
         ok: true,
-        message: `Restored ${bundle.notes.length} notes, ${bundle.checklists.length} checklists, and ICE Medical Card.`,
+        message: `Restored ${bundle.notes.length} notes, ${bundle.toolLogs.length} tool logs, ${bundle.visionRecords.length} vision scans, and ICE Card.`,
       };
     } catch (err) {
       return {
@@ -438,6 +1080,7 @@ export default function App() {
         activeTab={activeTab}
         isOnline={isOnline}
         engineMode={engineMode}
+        bridgeStatus={bridgeStatus}
         hybridCloudEnabled={settings.hybridCloudEnabled}
         onOpenSystem={() => setActiveTab('system')}
       />
@@ -450,14 +1093,38 @@ export default function App() {
             checklists={checklists}
             timers={timers}
             records={records}
+            automations={automations}
+            runningWorkflowId={runningWorkflowId}
             attachedVision={attachedVision}
             engineMode={engineMode}
+            bridgeStatus={bridgeStatus}
             isOnline={isOnline}
             settings={settings}
             isProcessing={isProcessing}
             askingGeminiId={askingGeminiId}
             onSendPrompt={(text, source) => void handleSendPrompt(text, source)}
             onAskGemini={(id, prompt) => void handleAskGemini(id, prompt)}
+            onConfirmPhoneAction={(id) => void handleConfirmPhoneAction(id)}
+            onCancelPhoneAction={handleCancelPhoneAction}
+            onToggleAutoApproveSafe={() =>
+              setSettings((prev) => ({
+                ...prev,
+                bridge: {
+                  ...prev.bridge,
+                  autoApproveSafeActions: !prev.bridge.autoApproveSafeActions,
+                },
+              }))
+            }
+            onToggleWorkflow={(id) =>
+              setAutomations((prev) =>
+                prev.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w))
+              )
+            }
+            onRunWorkflow={(wf) => void handleRunWorkflow(wf)}
+            onCreateWorkflow={(wf) => setAutomations((prev) => [wf, ...prev])}
+            onDeleteWorkflow={(id) =>
+              setAutomations((prev) => prev.filter((w) => w.id !== id))
+            }
             onDismissVision={() => setAttachedVision(null)}
             onToggleChecklistItem={(clId, itemId) =>
               setChecklists((prev) =>
@@ -503,8 +1170,9 @@ export default function App() {
         {activeTab === 'vision' && (
           <VisionTab
             engineMode={engineMode}
+            bridgeConfig={settings.bridge}
             latestScan={latestScan}
-            onScanComplete={setLatestScan}
+            onScanComplete={handleVisionScanComplete}
             onSendToAgent={handleSendVisionToAgent}
           />
         )}
@@ -513,7 +1181,23 @@ export default function App() {
           <EmergencyTab
             iceCard={iceCard}
             onSaveIceCard={setIceCard}
+            medicalReports={medicalReports}
+            onAddMedicalReport={handleAddMedicalReport}
+            onDeleteMedicalReport={handleDeleteMedicalReport}
+            survivalBookmarks={survivalBookmarks}
+            onToggleSurvivalBookmark={(chapterId) =>
+              setSurvivalBookmarks((prev) =>
+                prev.includes(chapterId)
+                  ? prev.filter((id) => id !== chapterId)
+                  : [...prev, chapterId]
+              )
+            }
+            survivalChecklists={survivalChecklists}
+            onToggleSurvivalChecklistItem={(itemId) =>
+              setSurvivalChecklists((prev) => ({ ...prev, [itemId]: !prev[itemId] }))
+            }
             initialPlaybookId={requestedPlaybookId}
+            initialSurvivalChapterId={requestedSurvivalChapterId}
           />
         )}
 
@@ -522,9 +1206,17 @@ export default function App() {
             engineMode={engineMode}
             models={models}
             settings={settings}
+            bridgeStatus={bridgeStatus}
+            bridgeMessage={bridgeMessage}
             isOnline={isOnline}
+            toolLogsCount={toolLogs.length}
+            visionRecordsCount={visionHistory.length}
+            notesCount={notes.length}
             onVerifyCache={handleVerifyCache}
             onUpdateSettings={setSettings}
+            onTestBridge={handleTestBridge}
+            onSyncTelegram={handleSyncTelegram}
+            onExportCsv={handleExportCsv}
             onExportJson={handleExportJson}
             onImportJson={handleImportJson}
           />
@@ -536,6 +1228,10 @@ export default function App() {
         onChangeTab={setActiveTab}
         activeTimerCount={activeTimerCount}
       />
+
+      <AnimatePresence>
+        {showSplash && <LaunchSplash onComplete={handleSplashComplete} />}
+      </AnimatePresence>
     </div>
   );
 }

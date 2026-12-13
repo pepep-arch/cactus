@@ -2,6 +2,8 @@ export type AppTab = 'agent' | 'vision' | 'emergency' | 'system';
 
 export type EngineMode = 'initializing' | 'wasm-live' | 'simulated-demo';
 
+export type BridgeConnectionStatus = 'disconnected' | 'checking' | 'connected' | 'simulated';
+
 export interface ModelAssetInfo {
   id: 'cactus-wasm' | 'mirage' | 'whistle' | 'needle3';
   name: string;
@@ -83,6 +85,7 @@ export interface VisionScanResult {
   engine: 'wasm-live' | 'simulated-demo';
   sanitizedTokensCount: number;
   rawJson: string;
+  source?: 'camera' | 'gallery' | 'sample' | 'phone-screen';
 }
 
 export interface ToolExecutionTrace {
@@ -94,21 +97,88 @@ export interface ToolExecutionTrace {
   needsCloudFallback: boolean;
 }
 
+export interface ToolExecutionLog {
+  id: string;
+  timestamp: number;
+  prompt: string;
+  toolName: string;
+  confidence: number;
+  latencyMs: number;
+  engine: 'wasm-live' | 'simulated-demo';
+  status: 'executed' | 'confirmed' | 'cancelled' | 'fallback';
+  arguments: Record<string, unknown>;
+  resultSummary: string;
+}
+
+export type PhoneControlActionType =
+  | 'take_screenshot'
+  | 'place_call'
+  | 'send_message'
+  | 'launch_app'
+  | 'ui_action';
+
+export interface PendingPhoneAction {
+  id: string;
+  actionType: PhoneControlActionType;
+  title: string;
+  description: string;
+  isSafeAction: boolean;
+  arguments: Record<string, unknown>;
+  status: 'pending' | 'executed' | 'cancelled';
+  executionSummary?: string;
+}
+
+export type AutomationTriggerType = 'manual' | 'schedule' | 'telegram';
+
+export type AutomationStepKind =
+  | 'take_screenshot'
+  | 'mirage_ocr'
+  | 'save_note'
+  | 'launch_app'
+  | 'set_timer'
+  | 'send_message';
+
+export interface AutomationStep {
+  id: string;
+  kind: AutomationStepKind;
+  label: string;
+  config: Record<string, string>;
+}
+
+export interface AutomationWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  trigger: AutomationTriggerType;
+  triggerValue: string;
+  steps: AutomationStep[];
+  lastRunAt?: number;
+  lastRunSummary?: string;
+}
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   timestamp: number;
-  source?: 'local-needle3' | 'cloud-gemini' | 'voice-whistle';
+  source?: 'local-needle3' | 'cloud-gemini' | 'voice-whistle' | 'automation';
   trace?: ToolExecutionTrace;
   attachedVision?: VisionScanResult;
+  pendingAction?: PendingPhoneAction;
   actionCard?:
     | { type: 'note'; noteId: string; title: string; body: string }
     | { type: 'checklist'; checklistId: string; title: string; items: ChecklistEntry[] }
     | { type: 'timer'; timerId: string; label: string; durationSec: number }
     | { type: 'math'; expression: string; result: string; detail: string }
     | { type: 'structured'; record: StructuredRecord }
-    | { type: 'cross_tab'; targetTab: AppTab; playbookId?: string; summary: string };
+    | {
+        type: 'cross_tab';
+        targetTab: AppTab;
+        playbookId?: string;
+        survivalChapterId?: string;
+        summary: string;
+      };
 }
 
 export interface EmergencyContact {
@@ -130,6 +200,17 @@ export interface IceMedicalCard {
   updatedAt: number;
 }
 
+export interface MedicalReportFile {
+  id: string;
+  label: string;
+  category: 'Prescription' | 'Lab Result' | 'Scan / Imaging' | 'Vaccination' | 'Other';
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataUrl: string;
+  uploadedAt: number;
+}
+
 export interface EmergencyPlaybookStep {
   id: string;
   instruction: string;
@@ -142,6 +223,7 @@ export interface EmergencyPlaybook {
   title: string;
   category: 'Medical' | 'Trauma' | 'Environmental' | 'Hazard';
   urgency: 'Immediate' | 'High';
+  sourceAttribution: string;
   summary: string;
   callEmergencyNote: string;
   keywords: string[];
@@ -150,16 +232,93 @@ export interface EmergencyPlaybook {
   doNot: string[];
 }
 
+export type SurvivalCategory =
+  | 'Water'
+  | 'Shelter & Weather'
+  | 'Signaling'
+  | 'Grid-Down'
+  | 'Field Care';
+
+export type SurvivalDiagramId =
+  | 'water-filter'
+  | 'shelter-flood'
+  | 'morse-compass'
+  | 'grid-down-kit'
+  | 'splint-sling';
+
+export interface SurvivalKeyFact {
+  label: string;
+  value: string;
+}
+
+export interface SurvivalStep {
+  id: string;
+  title: string;
+  detail: string;
+}
+
+export interface SurvivalChecklistItem {
+  id: string;
+  text: string;
+  group?: string;
+}
+
+export interface SurvivalChapter {
+  id: string;
+  title: string;
+  shortTitle: string;
+  category: SurvivalCategory;
+  sourceAttribution: string;
+  summary: string;
+  diagramId: SurvivalDiagramId;
+  hasMorseSosTrigger?: boolean;
+  keywords: string[];
+  keyFacts: SurvivalKeyFact[];
+  steps: SurvivalStep[];
+  checklistTitle: string;
+  checklist: SurvivalChecklistItem[];
+  doList: string[];
+  doNotList: string[];
+}
+
+export interface BridgeConfig {
+  url: string;
+  secretToken: string;
+  autoApproveSafeActions: boolean;
+}
+
+export interface TelegramPermissions {
+  allowCalls: boolean;
+  allowMessages: boolean;
+  allowScreenshots: boolean;
+  allowAutomations: boolean;
+}
+
+export interface TelegramBotConfig {
+  enabled: boolean;
+  botToken: string;
+  allowedChatIds: string;
+  permissions: TelegramPermissions;
+  lastSyncedAt?: number;
+  syncStatus: 'unlinked' | 'synced-live' | 'synced-simulated' | 'error';
+  syncMessage?: string;
+}
+
 export interface AppSettings {
   hybridCloudEnabled: boolean;
   confidenceThreshold: number;
+  bridge: BridgeConfig;
+  telegram: TelegramBotConfig;
 }
 
 export interface ExportBundle {
-  schemaVersion: 1;
+  schemaVersion: 2;
   exportedAt: string;
   notes: NoteItem[];
   checklists: ChecklistItem[];
   structuredRecords: StructuredRecord[];
+  toolLogs: ToolExecutionLog[];
+  visionRecords: VisionScanResult[];
+  automations: AutomationWorkflow[];
   iceCard: IceMedicalCard;
 }

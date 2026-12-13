@@ -1,5 +1,6 @@
+import { motion } from 'motion/react';
 import type { AppTab } from '../types';
-import { Bot, ScanEye, ShieldAlert, SlidersHorizontal } from 'lucide-react';
+import { Bot, Eye, Siren, Settings } from 'lucide-react';
 import { nativeBridge } from '../services/nativeBridge';
 
 interface BottomNavProps {
@@ -14,25 +15,32 @@ const NAV_ITEMS: Array<{
   icon: typeof Bot;
 }> = [
   { id: 'agent', label: 'Agent', icon: Bot },
-  { id: 'vision', label: 'Vision', icon: ScanEye },
-  { id: 'emergency', label: 'Emergency', icon: ShieldAlert },
-  { id: 'system', label: 'System', icon: SlidersHorizontal },
+  { id: 'vision', label: 'Vision', icon: Eye },
+  { id: 'emergency', label: 'Emergency', icon: Siren },
+  { id: 'system', label: 'System', icon: Settings },
 ];
 
 export function BottomNav({ activeTab, onChangeTab, activeTimerCount }: BottomNavProps) {
   return (
     <nav
       aria-label="Primary navigation"
-      className="fixed bottom-0 left-0 right-0 z-40 h-[60px] bg-[#09090B] border-t border-[#232329]"
+      className="fixed bottom-4 inset-x-0 z-40 mx-4 rounded-full border border-white/[0.12] bg-[#141417]/82 p-1.5 shadow-[0_14px_36px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl sm:mx-auto sm:max-w-[440px]"
     >
-      <div className="mx-auto grid h-full max-w-2xl grid-cols-4 items-center px-2">
+      <div
+        role="tablist"
+        aria-label="App sections"
+        className="grid grid-cols-4 items-center gap-1"
+      >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           const isEmergency = item.id === 'emergency';
 
-          const activeColor = isEmergency ? 'text-red-400' : 'text-teal-400';
-          const indicatorBg = isEmergency ? 'bg-red-500' : 'bg-teal-400';
+          const activeTextClass = isEmergency ? 'text-rose-400' : 'text-white';
+          const activeIconClass = isEmergency ? 'text-rose-400' : 'text-white';
+          const inactiveClass = isEmergency
+            ? 'text-zinc-400 hover:text-rose-300'
+            : 'text-zinc-400 hover:text-zinc-200';
 
           return (
             <button
@@ -45,33 +53,39 @@ export function BottomNav({ activeTab, onChangeTab, activeTimerCount }: BottomNa
                 void nativeBridge.haptic('light');
                 onChangeTab(item.id);
               }}
-              className={`relative flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 ${
+              className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-full px-2 py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 ${
                 isEmergency
-                  ? 'focus-visible:ring-red-500'
-                  : 'focus-visible:ring-teal-500'
-              } ${
-                isActive
-                  ? activeColor
-                  : isEmergency
-                  ? 'text-zinc-400 hover:text-red-300'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
+                  ? 'focus-visible:ring-rose-500/70'
+                  : 'focus-visible:ring-zinc-400'
+              } ${isActive ? activeTextClass : inactiveClass}`}
             >
               {isActive && (
-                <span
-                  className={`absolute top-0 h-[2px] w-8 rounded-full ${indicatorBg}`}
+                <motion.span
+                  layoutId="bottom-nav-active-pill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.8 }}
+                  className={`absolute inset-0 rounded-full border ${
+                    isEmergency
+                      ? 'border-rose-500/35 bg-rose-500/[0.16]'
+                      : 'border-white/[0.09] bg-white/[0.11]'
+                  }`}
                   aria-hidden="true"
                 />
               )}
-              <span className="relative">
-                <Icon className="h-[21px] w-[21px]" strokeWidth={isActive ? 2.2 : 1.75} aria-hidden="true" />
+
+              <span className="relative z-10 flex items-center justify-center">
+                <Icon
+                  className={`h-[20px] w-[20px] ${isActive ? activeIconClass : ''}`}
+                  strokeWidth={isActive ? 2.15 : 1.7}
+                  aria-hidden="true"
+                />
                 {item.id === 'agent' && activeTimerCount > 0 && (
-                  <span className="absolute -right-2 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-teal-500 px-1 font-mono text-[10px] font-bold text-zinc-950 tabular-nums">
+                  <span className="absolute -right-2.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-zinc-100 px-1 font-mono text-[10px] font-bold text-[#09090B] tabular-nums">
                     {activeTimerCount}
                   </span>
                 )}
               </span>
-              <span className="text-[11px] font-medium tracking-tight whitespace-nowrap">
+
+              <span className="relative z-10 text-[10.5px] font-medium leading-tight tracking-tight whitespace-nowrap">
                 {item.label}
               </span>
             </button>
