@@ -1,0 +1,624 @@
+import type { AppTab, VisionScanResult } from '../types';
+import { matchEmergencyIntent } from '../data/emergencyPlaybooks';
+
+export interface LocalToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, string>;
+}
+
+export interface NeedleToolCallResult {
+  toolName: string;
+  confidence: number;
+  arguments: Record<string, unknown>;
+  replyText: string;
+  needsCloudFallback: boolean;
+}
+
+export const LOCAL_TOOL_REGISTRY: LocalToolDefinition[] = [
+  {
+    name: 'create_note',
+    description: 'Save a quick note locally to IndexedDB/localStorage.',
+    parameters: { title: 'string', body: 'string', tags: 'string[]' },
+  },
+  {
+    name: 'create_checklist',
+    description: 'Create an interactive checklist from comma or line-separated items.',
+    parameters: { title: 'string', items: 'string[]' },
+  },
+  {
+    name: 'set_timer',
+    description: 'Start a countdown timer or reminder with an offline Web Audio alert.',
+    parameters: { label: 'string', durationSec: 'number' },
+  },
+  {
+    name: 'math_unit_convert',
+    description: 'Evaluate arithmetic expressions or convert common physical units offline.',
+    parameters: { expression: 'string', result: 'string', detail: 'string' },
+  },
+  {
+    name: 'extract_structured',
+    description: 'Extract spoken or typed text into a structured JSON task or expense record.',
+    parameters: { kind: '"task" | "expense"', title: 'string', payload: 'object' },
+  },
+  {
+    name: 'cross_tab_action',
+    description: 'Navigate to Vision scanner or open a hardcoded Emergency protocol.',
+    parameters: { targetTab: '"vision" | "emergency" | "system"', playbookId: 'string?' },
+  },
+  {
+    name: 'vision_qa',
+    description: 'Answer questions or extract structured items from an attached Mirage Vision JSON record.',
+    parameters: { query: 'string', summary: 'string', extractedItems: 'string[]' },
+  },
+];
+
+/**
+ * Safe recursive-descent arithmetic evaluator (no eval / Function).
+ * Supports +, -, *, /, %, parentheses, and decimals.
+ */
+export function evaluateSafeMath(expr: string): number | null {
+  const cleaned = expr
+    .replace(/[×xX]/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/,/g, '')
+    .trim();
+
+  if (!cleaned || !/^[0-9+\-*/().%\s]+$/.test(cleaned)) {
+    return null;
+  }
+
+  let pos = 0;
+
+  function skipWs() {
+    while (pos < cleaned.length && cleaned[pos] === ' ') pos += 1;
+  }
+
+  function parseExpression(): number | null {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (true) {
+      skipWs();
+      const op = cleaned[pos];
+      if (op === '+' || op === '-') {
+        pos += 1;
+        const right = parseTerm();
+        if (right === null) return null;
+        left = op === '+' ? left + right : left - right;
+      } else {
+        break;
+      }
+    }
+    return left;
+  }
+
+  function parseTerm(): number | null {
+    let left = parseFactor();
+    if (left === null) return null;
+    while (true) {
+      skipWs();
+      const op = cleaned[pos];
+      if (op === '*' || op === '/' || op === '%') {
+        pos += 1;
+        const right = parseFactor();
+        if (right === null) return null;
+        if (op === '*') left *= right;
+        else if (op === '/') {
+          if (right === 0) return null;
+          left /= right;
+        } else {
+          if (right === 0) return null;
+          left %= right;
+        }
+      } else {
+        break;
+      }
+    }
+    return left;
+  }
+
+  function parseFactor(): number | null {
+    skipWs();
+    if (cleaned[pos] === '+') {
+      pos += 1;
+      return parseFactor();
+    }
+    if (cleaned[pos] === '-') {
+      pos += 1;
+      const val = parseFactor();
+      return val === null ? null : -val;
+    }
+    if (cleaned[pos] === '(') {
+      pos += 1;
+      const val = parseExpression();
+      skipWs();
+      if (cleaned[pos] !== ')') return null;
+      pos += 1;
+      return val;
+    }
+    const start = pos;
+    let hasDot = false;
+    while (pos < cleaned.length) {
+      const ch = cleaned[pos];
+      if (ch >= '0' && ch <= '9') {
+        pos += 1;
+      } else if (ch === '.' && !hasDot) {
+        hasDot = true;
+        pos += 1;
+      } else {
+        break;
+      }
+    }
+    if (pos === start) return null;
+    const num = Number(cleaned.slice(start, pos));
+    return Number.isFinite(num) ? num : null;
+  }
+
+  const value = parseExpression();
+  skipWs();
+  if (pos !== cleaned.length || value === null || !Number.isFinite(value)) {
+    return null;
+  }
+  return value;
+}
+
+interface UnitConversionResult {
+  expression: string;
+  result: string;
+  detail: string;
+}
+
+export function tryUnitConversion(input: string): UnitConversionResult | null {
+  const m = input
+    .toLowerCase()
+    .match(
+      /(-?\d+(?:\.\d+)?)\s*(km|kilometers?|mi|miles?|kg|kilograms?|lb|lbs|pounds?|c|celsius|f|fahrenheit|l|liters?|litres?|gal|gallons?|cm|centimeters?|in|inch|inches|m|meters?|ft|feet|foot)\s+(?:to|in)\s+(km|kilometers?|mi|miles?|kg|kilograms?|lb|lbs|pounds?|c|celsius|f|fahrenheit|l|liters?|litres?|gal|gallons?|cm|centimeters?|in|inch|inches|m|meters?|ft|feet|foot)\b/
+    );
+
+  if (!m) return null;
+  const val = parseFloat(m[1]);
+  const from = normalizeUnit(m[2]);
+  const to = normalizeUnit(m[3]);
+  if (!from || !to) return null;
+
+  let converted: number | null = null;
+  let formula = '';
+
+  if (from === to) {
+    converted = val;
+    formula = 'Identity conversion';
+  } else if (from === 'km' && to === 'mi') {
+    converted = val * 0.621371;
+    formula = '1 km = 0.621371 mi';
+  } else if (from === 'mi' && to === 'km') {
+    converted = val * 1.609344;
+    formula = '1 mi = 1.609344 km';
+  } else if (from === 'kg' && to === 'lb') {
+    converted = val * 2.204623;
+    formula = '1 kg = 2.204623 lb';
+  } else if (from === 'lb' && to === 'kg') {
+    converted = val * 0.453592;
+    formula = '1 lb = 0.453592 kg';
+  } else if (from === 'c' && to === 'f') {
+    converted = (val * 9) / 5 + 32;
+    formula = '(°C × 9/5) + 32';
+  } else if (from === 'f' && to === 'c') {
+    converted = ((val - 32) * 5) / 9;
+    formula = '(°F − 32) × 5/9';
+  } else if (from === 'l' && to === 'gal') {
+    converted = val * 0.264172;
+    formula = '1 L = 0.264172 US gal';
+  } else if (from === 'gal' && to === 'l') {
+    converted = val * 3.785412;
+    formula = '1 US gal = 3.785412 L';
+  } else if (from === 'cm' && to === 'in') {
+    converted = val / 2.54;
+    formula = '1 in = 2.54 cm';
+  } else if (from === 'in' && to === 'cm') {
+    converted = val * 2.54;
+    formula = '1 in = 2.54 cm';
+  } else if (from === 'm' && to === 'ft') {
+    converted = val * 3.28084;
+    formula = '1 m = 3.28084 ft';
+  } else if (from === 'ft' && to === 'm') {
+    converted = val * 0.3048;
+    formula = '1 ft = 0.3048 m';
+  }
+
+  if (converted === null) return null;
+  const formatted = Number(converted.toFixed(2)).toString();
+  return {
+    expression: `${val} ${formatUnitLabel(from)} → ${formatUnitLabel(to)}`,
+    result: `${formatted} ${formatUnitLabel(to)}`,
+    detail: formula,
+  };
+}
+
+function normalizeUnit(u: string): string | null {
+  if (u.startsWith('km') || u.startsWith('kilo') && u.includes('m')) return 'km';
+  if (u === 'mi' || u.startsWith('mile')) return 'mi';
+  if (u === 'kg' || u.startsWith('kilogram')) return 'kg';
+  if (u.startsWith('lb') || u.startsWith('pound')) return 'lb';
+  if (u === 'c' || u.startsWith('cels')) return 'c';
+  if (u === 'f' || u.startsWith('fahr')) return 'f';
+  if (u === 'l' || u.startsWith('lit')) return 'l';
+  if (u.startsWith('gal')) return 'gal';
+  if (u === 'cm' || u.startsWith('centi')) return 'cm';
+  if (u === 'in' || u.startsWith('inch')) return 'in';
+  if (u === 'm' || u.startsWith('meter')) return 'm';
+  if (u === 'ft' || u === 'feet' || u === 'foot') return 'ft';
+  return null;
+}
+
+function formatUnitLabel(u: string): string {
+  if (u === 'c') return '°C';
+  if (u === 'f') return '°F';
+  if (u === 'l') return 'L';
+  return u;
+}
+
+export function parseDurationSeconds(input: string): number | null {
+  const lower = input.toLowerCase();
+  let total = 0;
+  let matched = false;
+
+  const hMatch = lower.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b/);
+  if (hMatch) {
+    total += Math.round(parseFloat(hMatch[1]) * 3600);
+    matched = true;
+  }
+
+  const mMatch = lower.match(/(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b/);
+  if (mMatch) {
+    total += Math.round(parseFloat(mMatch[1]) * 60);
+    matched = true;
+  }
+
+  const sMatch = lower.match(/(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds)\b/);
+  if (sMatch) {
+    total += Math.round(parseFloat(sMatch[1]));
+    matched = true;
+  }
+
+  return matched && total > 0 ? total : null;
+}
+
+export function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Deterministic Needle 3 local tool router.
+ * Executes inside the Web Worker (as the simulated engine or fallback alongside WASM weights).
+ */
+export function runNeedleToolRouter(
+  input: string,
+  attachedVision?: VisionScanResult,
+  confidenceThreshold = 0.65
+): NeedleToolCallResult {
+  const trimmed = input.trim();
+  const lower = trimmed.toLowerCase();
+
+  // 1. Vision JSON context Q&A or extraction
+  if (attachedVision) {
+    const ocrCombined = attachedVision.ocrBlocks.map((b) => b.text).join('\n');
+    const objLabels = attachedVision.objects.map((o) => `${o.label} (${Math.round(o.confidence * 100)}%)`);
+
+    // Check if user wants to create a checklist or extract expense from the scanned image
+    if (/\b(checklist|list|grocer|items|tasks?)\b/.test(lower) && attachedVision.ocrBlocks.length > 0) {
+      const lines = ocrCombined
+        .split(/[\n•\-]+/)
+        .map((l) => l.replace(/^[|\d.)\s]+/, '').trim())
+        .filter((l) => l.length > 2 && !/^(grocery list|the daily|total|thank you|paracetamol)/i.test(l));
+      const items = lines.length >= 2 ? lines.slice(0, 10) : attachedVision.objects.map((o) => o.label);
+      return {
+        toolName: 'create_checklist',
+        confidence: 0.93,
+        arguments: {
+          title: 'Scanned Items Checklist',
+          items,
+          source: 'mirage_vision_json',
+        },
+        replyText: `Extracted ${items.length} items from Mirage's scan and created an offline checklist.`,
+        needsCloudFallback: false,
+      };
+    }
+
+    if (/\b(expense|receipt|total|cost|price|spent)\b/.test(lower)) {
+      const moneyMatch = ocrCombined.match(/\$?\s*(\d+(?:\.\d{2}))/g);
+      const amounts = (moneyMatch ?? [])
+        .map((m) => parseFloat(m.replace(/[^0-9.]/g, '')))
+        .filter((n) => Number.isFinite(n));
+      const total = amounts.length > 0 ? Math.max(...amounts) : 0;
+      return {
+        toolName: 'extract_structured',
+        confidence: 0.91,
+        arguments: {
+          kind: 'expense',
+          title: 'Scanned Receipt Expense',
+          payload: {
+            merchant: attachedVision.ocrBlocks[0]?.text.split('\n')[0] || 'Scanned Merchant',
+            totalAmount: total,
+            currency: 'USD',
+            detectedObjects: attachedVision.objects.map((o) => o.label),
+            capturedAt: new Date(attachedVision.timestamp).toISOString(),
+          },
+        },
+        replyText:
+          total > 0
+            ? `Logged a structured expense of $${total.toFixed(2)} from the scanned Mirage record.`
+            : `Extracted structured receipt metadata from Mirage's scan.`,
+        needsCloudFallback: false,
+      };
+    }
+
+    if (/\b(text|read|ocr|say|written|label)\b/.test(lower)) {
+      return {
+        toolName: 'vision_qa',
+        confidence: 0.92,
+        arguments: {
+          query: trimmed,
+          ocrBlockCount: attachedVision.ocrBlocks.length,
+          text: ocrCombined,
+        },
+        replyText:
+          ocrCombined.length > 0
+            ? `Mirage read ${attachedVision.ocrBlocks.length} text blocks:\n${ocrCombined}`
+            : 'No readable OCR text blocks were detected in this scan.',
+        needsCloudFallback: false,
+      };
+    }
+
+    // Complex open-ended vision question -> medium/low confidence so user can optionally ask Gemini
+    const isComplexQuestion = /\b(why|explain|compare|suggest|recipe|recommend|diagnose|how should)\b/.test(lower);
+    const conf = isComplexQuestion ? 0.52 : 0.86;
+    return {
+      toolName: 'vision_qa',
+      confidence: conf,
+      arguments: {
+        query: trimmed,
+        sceneSummary: attachedVision.sceneSummary,
+        objectCount: attachedVision.objects.length,
+        objects: objLabels,
+      },
+      replyText: `${attachedVision.sceneSummary} Detected: ${objLabels.join(', ')}.${
+        ocrCombined ? ` Visible text includes: "${ocrCombined.slice(0, 110)}${ocrCombined.length > 110 ? '…' : ''}".` : ''
+      }`,
+      needsCloudFallback: conf < confidenceThreshold,
+    };
+  }
+
+  // 2. Cross-tab emergency routing (NEVER AI medical instructions—jumps straight to verified card!)
+  const emergencyIntent = matchEmergencyIntent(trimmed);
+  if (
+    emergencyIntent.type === 'playbook' &&
+    /\b(emergency|help|protocol|first aid|cpr|bleeding|choking|burn|burns|heatstroke|earthquake|fire|unresponsive)\b/.test(lower)
+  ) {
+    return {
+      toolName: 'cross_tab_action',
+      confidence: emergencyIntent.confidence,
+      arguments: {
+        targetTab: 'emergency' as AppTab,
+        playbookId: emergencyIntent.playbookId,
+        safetyNotice: 'Routed to verified offline emergency playbook (zero AI generation).',
+      },
+      replyText: `Opening the verified offline emergency playbook immediately. Medical and emergency instructions are never AI-generated.`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // 3. Cross-tab Vision / System navigation
+  if (/\b(open|launch|start|go to|switch to)\s+(?:the\s+)?(vision|camera|scanner|mirage)\b/.test(lower) || /^scan\b/.test(lower)) {
+    return {
+      toolName: 'cross_tab_action',
+      confidence: 0.94,
+      arguments: { targetTab: 'vision' as AppTab },
+      replyText: 'Opening the Mirage Vision Scanner tab.',
+      needsCloudFallback: false,
+    };
+  }
+
+  if (/\b(open|launch|go to|switch to)\s+(?:the\s+)?(emergency|sos|ice card)\b/.test(lower)) {
+    return {
+      toolName: 'cross_tab_action',
+      confidence: 0.95,
+      arguments: { targetTab: 'emergency' as AppTab },
+      replyText: 'Switching to the Emergency SOS tab.',
+      needsCloudFallback: false,
+    };
+  }
+
+  // 4. Countdown Timers & Reminders
+  if (/\b(timer|countdown|alarm|remind me in|set .* for)\b/.test(lower)) {
+    const durationSec = parseDurationSeconds(trimmed) ?? 300;
+    const labelMatch = trimmed.match(/(?:for|to|called|named|label)\s+["']?([^"'\n]+?)["']?$/i);
+    let label = 'Countdown Timer';
+    if (labelMatch) {
+      const candidate = labelMatch[1]
+        .replace(/^\d+(?:\.\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b\s*/i, '')
+        .replace(/^(?:for|to)\s+/i, '')
+        .trim();
+      if (candidate.length > 1) {
+        label = candidate.charAt(0).toUpperCase() + candidate.slice(1);
+      }
+    }
+    return {
+      toolName: 'set_timer',
+      confidence: 0.95,
+      arguments: { label, durationSec },
+      replyText: `Started a ${formatDuration(durationSec)} offline countdown timer (${label}) with Web Audio alert.`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // 5. Unit Conversions & Math
+  const unitConversion = tryUnitConversion(trimmed);
+  if (unitConversion) {
+    return {
+      toolName: 'math_unit_convert',
+      confidence: 0.97,
+      arguments: { ...unitConversion },
+      replyText: `${unitConversion.expression} = ${unitConversion.result}`,
+      needsCloudFallback: false,
+    };
+  }
+
+  const mathCandidate = trimmed
+    .replace(/^(?:calculate|compute|what is|what's|solve|eval)\s+/i, '')
+    .replace(/\?$/, '')
+    .trim();
+  if (/[+\-*/×÷%]/.test(mathCandidate)) {
+    const mathVal = evaluateSafeMath(mathCandidate);
+    if (mathVal !== null) {
+      const formatted = Number.isInteger(mathVal)
+        ? mathVal.toString()
+        : Number(mathVal.toFixed(4)).toString();
+      return {
+        toolName: 'math_unit_convert',
+        confidence: 0.98,
+        arguments: {
+          expression: mathCandidate,
+          result: formatted,
+          detail: 'Exact local arithmetic evaluation',
+        },
+        replyText: `${mathCandidate} = ${formatted}`,
+        needsCloudFallback: false,
+      };
+    }
+  }
+
+  // 6. Structured Expense or Task Extraction
+  const expenseMatch = trimmed.match(
+    /(?:spent|paid|expense|bought|cost)\s+.*?(\$|\€|\£|usd|eur|inr)?\s*(\d+(?:\.\d{1,2})?)/i
+  );
+  if (expenseMatch || /\b(expense|receipt|log spending)\b/.test(lower)) {
+    const amountMatch = trimmed.match(/(\$|€|£)?\s*(\d+(?:\.\d{1,2})?)/);
+    const amount = amountMatch ? parseFloat(amountMatch[2]) : 0;
+    const currencySymbol = amountMatch?.[1] || '$';
+    const currency = currencySymbol === '€' ? 'EUR' : currencySymbol === '£' ? 'GBP' : 'USD';
+    const category = /coffee|lunch|dinner|food|cafe|grocery|groceries|breakfast/.test(lower)
+      ? 'Food & Drink'
+      : /uber|taxi|bus|train|fuel|gas|flight|parking/.test(lower)
+      ? 'Transport'
+      : /med|pharmacy|doctor|clinic|first aid/.test(lower)
+      ? 'Health'
+      : 'General';
+
+    return {
+      toolName: 'extract_structured',
+      confidence: 0.9,
+      arguments: {
+        kind: 'expense',
+        title: `${category} Expense`,
+        payload: {
+          amount,
+          currency,
+          category,
+          rawInput: trimmed,
+          recordedAt: new Date().toISOString().slice(0, 10),
+        },
+      },
+      replyText: `Extracted structured JSON expense (${currency} ${amount.toFixed(2)} · ${category}).`,
+      needsCloudFallback: false,
+    };
+  }
+
+  if (/\b(extract task|extract tasks|json task|todo|task:|action item)\b/.test(lower)) {
+    const cleanedBody = trimmed
+      .replace(/^(?:extract\s+tasks?|json\s+task|create\s+task|add\s+task|task)\s*:?\s*/i, '')
+      .trim();
+    const priority = /\b(urgent|asap|critical|high)\b/.test(lower)
+      ? 'high'
+      : /\b(low|later|someday)\b/.test(lower)
+      ? 'low'
+      : 'medium';
+    const dueMatch = trimmed.match(/\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week)\b/i);
+    const due = dueMatch ? dueMatch[1].toLowerCase() : 'unscheduled';
+
+    return {
+      toolName: 'extract_structured',
+      confidence: 0.89,
+      arguments: {
+        kind: 'task',
+        title: cleanedBody.slice(0, 48) || 'Extracted Task',
+        payload: {
+          task: cleanedBody || trimmed,
+          priority,
+          due,
+          status: 'open',
+        },
+      },
+      replyText: `Extracted structured JSON task (priority: ${priority}, due: ${due}).`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // 7. Checklists
+  if (/\b(checklist|shopping list|packing list|grocery list|list of)\b/.test(lower)) {
+    const bodyPart = trimmed
+      .replace(/^.*?(?:checklist|shopping list|packing list|grocery list|list of)\s*(?:for|with|:|-)?\s*/i, '')
+      .trim();
+    const rawItems = (bodyPart || trimmed)
+      .split(/,|\band\b|\n/i)
+      .map((s) => s.replace(/^[\s\-•*]+/, '').trim())
+      .filter((s) => s.length > 0 && !/^(create|make|new|a|my|checklist)$/i.test(s));
+
+    const items =
+      rawItems.length > 0 ? rawItems : ['Water bottle', 'Portable charger', 'Flashlight'];
+
+    const title = /grocery|shopping/.test(lower)
+      ? 'Shopping Checklist'
+      : /packing|trip|travel/.test(lower)
+      ? 'Packing Checklist'
+      : 'Quick Checklist';
+
+    return {
+      toolName: 'create_checklist',
+      confidence: 0.93,
+      arguments: { title, items },
+      replyText: `Created "${title}" with ${items.length} offline items.`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // 8. Notes
+  if (/\b(note|remember|jot down|save that|write down|memo)\b/.test(lower)) {
+    const body = trimmed
+      .replace(/^(?:add\s+a?\s*note|create\s+a?\s*note|take\s+a?\s*note|note|remember|jot\s+down|save\s+that|write\s+down|memo)\s*(?:that|:|-)?\s*/i, '')
+      .trim();
+    const title = body.split(/[.!?\n]/)[0].slice(0, 42) || 'Quick Note';
+    return {
+      toolName: 'create_note',
+      confidence: 0.92,
+      arguments: {
+        title,
+        body: body || trimmed,
+        tags: ['local'],
+      },
+      replyText: `Saved note "${title}" to offline storage.`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // 9. Low-confidence general/complex prompt -> flags optional Hybrid Cloud fallback
+  const confidence = 0.44;
+  return {
+    toolName: 'local_fallback',
+    confidence,
+    arguments: {
+      query: trimmed,
+      matchedTools: [],
+      suggestion: 'Rephrase as a Note, Checklist, Timer, Calculation, or Expense — or use Hybrid Cloud when online.',
+    },
+    replyText:
+      'Needle 3 did not match a high-confidence local device tool for this request. Try starting with "Add note…", "Set timer for 5 min", "Create checklist…", a math/unit conversion, or enable Hybrid Cloud Mode in System when online.',
+    needsCloudFallback: confidence < confidenceThreshold,
+  };
+}

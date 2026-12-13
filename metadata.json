@@ -1,0 +1,6 @@
+{
+  "name": "Cactus Field",
+  "description": "Offline-first mobile AI assistant, Mirage vision scanner, and zero-AI emergency SOS companion powered by Cactus Compute.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
