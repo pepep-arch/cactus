@@ -23,6 +23,28 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
+/**
+ * Downsamples Float32 PCM chunks to 16 kHz mono Float32Array for Cactus Whistle.
+ */
+function resampleTo16k(chunks: Float32Array[], inputRate: number): Float32Array {
+  const totalLen = chunks.reduce((sum, c) => sum + c.length, 0);
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  if (inputRate === 16000 || totalLen === 0) return merged;
+  const ratio = inputRate / 16000;
+  const newLen = Math.max(1, Math.floor(totalLen / ratio));
+  const out = new Float32Array(newLen);
+  for (let i = 0; i < newLen; i += 1) {
+    const idx = Math.min(totalLen - 1, Math.floor(i * ratio));
+    out[i] = merged[idx];
+  }
+  return out;
+}
+
 export function useVoiceCapture(
   context: 'agent' | 'emergency',
   onTranscript: (transcript: string, meta: { latencyMs: number; engine: string }) => void
@@ -30,22 +52,60 @@ export function useVoiceCapture(
   const [isListening, setIsListening] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [liveCaption, setLiveCaption] = useState('');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const capturedTextRef = useRef('');
-  const fallbackTimerRef = useRef<number | null>(null);
+  const finalizedRef = useRef(false);
 
-  const finalizeWithWhistle = useCallback(
-    async (spokenText: string) => {
+  // Real 16 kHz PCM capture refs for offline Whistle WASM
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
+  const sampleRateRef = useRef<number>(16000);
+
+  const cleanupAudio = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => undefined);
+      audioCtxRef.current = null;
+    }
+  };
+
+  const finalizeOnce = useCallback(
+    async (spokenText: string, pcm?: Float32Array) => {
+      if (finalizedRef.current) return;
+      finalizedRef.current = true;
       setIsListening(false);
+      cleanupAudio();
+
+      if (!spokenText.trim() && (!pcm || pcm.length === 0)) {
+        setLiveCaption('');
+        setVoiceError('No speech detected. Please speak clearly or type your request.');
+        return;
+      }
+
       setIsTranscribing(true);
       try {
         const res = await cactusClient.runWhistle({
-          audioByteLength: Math.max(4096, spokenText.length * 512),
+          audioByteLength: pcm ? pcm.byteLength : Math.max(1024, spokenText.length * 256),
+          pcmFloat32: pcm,
           fallbackTranscript: spokenText,
           context,
         });
         setLiveCaption('');
-        onTranscript(res.transcript, { latencyMs: res.latencyMs, engine: res.engine });
+        if (res.transcript.trim()) {
+          setVoiceError(null);
+          onTranscript(res.transcript.trim(), { latencyMs: res.latencyMs, engine: res.engine });
+        } else {
+          setVoiceError('Could not transcribe audio offline. Try typing or speaking closer to the mic.');
+        }
+      } catch {
+        setLiveCaption('');
+        setVoiceError('Voice transcription failed. Please type your request.');
       } finally {
         setIsTranscribing(false);
       }
@@ -54,10 +114,6 @@ export function useVoiceCapture(
   );
 
   const stopListening = useCallback(() => {
-    if (fallbackTimerRef.current !== null) {
-      window.clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = null;
-    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -68,87 +124,109 @@ export function useVoiceCapture(
       return;
     }
     if (isListening) {
-      void finalizeWithWhistle(capturedTextRef.current);
+      const pcm =
+        pcmChunksRef.current.length > 0
+          ? resampleTo16k(pcmChunksRef.current, sampleRateRef.current)
+          : undefined;
+      pcmChunksRef.current = [];
+      void finalizeOnce(capturedTextRef.current, pcm);
     }
-  }, [finalizeWithWhistle, isListening]);
+  }, [finalizeOnce, isListening]);
 
   const startListening = useCallback(
-    (simulatedPhrase?: string) => {
+    async (explicitTestPhrase?: string) => {
       void nativeBridge.haptic('medium');
-      capturedTextRef.current = simulatedPhrase || '';
+      setVoiceError(null);
+      finalizedRef.current = false;
+      capturedTextRef.current = explicitTestPhrase || '';
+      pcmChunksRef.current = [];
 
-      if (simulatedPhrase) {
+      if (explicitTestPhrase) {
         setIsListening(true);
-        setLiveCaption(simulatedPhrase);
-        fallbackTimerRef.current = window.setTimeout(() => {
-          fallbackTimerRef.current = null;
-          void finalizeWithWhistle(simulatedPhrase);
-        }, 420);
+        setLiveCaption(explicitTestPhrase);
+        window.setTimeout(() => {
+          void finalizeOnce(explicitTestPhrase);
+        }, 250);
         return;
       }
 
-      const SpeechCtor =
-        (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike })
-          .SpeechRecognition ||
-        (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike })
-          .webkitSpeechRecognition;
-
-      if (SpeechCtor) {
+      // 1. Try real 16 kHz PCM capture for offline Cactus Whistle WASM
+      if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
         try {
-          const rec = new SpeechCtor();
-          rec.lang = 'en-US';
-          rec.interimResults = true;
-          rec.maxAlternatives = 1;
-          rec.continuous = false;
-          recognitionRef.current = rec;
-          setIsListening(true);
-          setLiveCaption('Listening via Whistle…');
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaStreamSource(stream);
+          const processor = ctx.createScriptProcessor(4096, 1, 1);
+          sampleRateRef.current = ctx.sampleRate;
+          processor.onaudioprocess = (ev) => {
+            const input = ev.inputBuffer.getChannelData(0);
+            pcmChunksRef.current.push(new Float32Array(input));
+          };
+          source.connect(processor);
+          processor.connect(ctx.destination);
+          streamRef.current = stream;
+          audioCtxRef.current = ctx;
 
-          rec.onresult = (ev) => {
-            let text = '';
-            for (let i = 0; i < ev.results.length; i += 1) {
-              text += ev.results[i][0].transcript;
+          // Also attach Web Speech API if available so live captions appear while recording
+          const SpeechCtor =
+            (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition ||
+            (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike }).webkitSpeechRecognition;
+
+          if (SpeechCtor) {
+            try {
+              const rec = new SpeechCtor();
+              rec.lang = 'en-US';
+              rec.interimResults = true;
+              rec.maxAlternatives = 1;
+              rec.continuous = false;
+              recognitionRef.current = rec;
+              rec.onresult = (ev) => {
+                let text = '';
+                for (let i = 0; i < ev.results.length; i += 1) {
+                  text += ev.results[i][0].transcript;
+                }
+                capturedTextRef.current = text.trim();
+                setLiveCaption(text.trim() || 'Listening (Whistle PCM)…');
+              };
+              rec.onerror = () => {
+                recognitionRef.current = null;
+              };
+              rec.onend = () => {
+                recognitionRef.current = null;
+                const pcm =
+                  pcmChunksRef.current.length > 0
+                    ? resampleTo16k(pcmChunksRef.current, sampleRateRef.current)
+                    : undefined;
+                pcmChunksRef.current = [];
+                void finalizeOnce(capturedTextRef.current, pcm);
+              };
+              rec.start();
+            } catch {
+              // PCM capture continues even if Web Speech is unavailable (e.g. offline Android WebView)
             }
-            capturedTextRef.current = text.trim();
-            setLiveCaption(text.trim() || 'Listening via Whistle…');
-          };
+          }
 
-          rec.onerror = () => {
-            recognitionRef.current = null;
-            void finalizeWithWhistle(capturedTextRef.current);
-          };
-
-          rec.onend = () => {
-            recognitionRef.current = null;
-            void finalizeWithWhistle(capturedTextRef.current);
-          };
-
-          rec.start();
+          setIsListening(true);
+          setLiveCaption('Listening (tap mic again to stop)…');
           return;
         } catch {
-          // Fall through to simulated capture
+          cleanupAudio();
+          setVoiceError('Microphone permission denied or unavailable. Type your request instead.');
+          return;
         }
       }
 
-      // Offline / headless preview fallback: brief capture then Whistle demo phrase
-      setIsListening(true);
-      setLiveCaption('Listening via Whistle (Demo)…');
-      fallbackTimerRef.current = window.setTimeout(() => {
-        fallbackTimerRef.current = null;
-        void finalizeWithWhistle(
-          context === 'emergency'
-            ? 'Severe bleeding on forearm'
-            : 'Set a timer for 2 minutes for tea'
-        );
-      }, 900);
+      setVoiceError('Microphone is not available on this device. Please type your request.');
     },
-    [context, finalizeWithWhistle]
+    [finalizeOnce]
   );
 
   return {
     isListening,
     isTranscribing,
     liveCaption,
+    voiceError,
     startListening,
     stopListening,
   };

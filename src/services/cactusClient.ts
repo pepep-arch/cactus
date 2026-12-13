@@ -80,11 +80,12 @@ class CactusWorkerClient {
   runNeedle(
     prompt: string,
     attachedVision?: VisionScanResult,
-    confidenceThreshold = 0.65
+    confidenceThreshold = 0.65,
+    memoryContext?: string
   ): Promise<NeedleResponse> {
     return this.call<NeedleResponse>({
       type: 'needle_infer',
-      payload: { prompt, attachedVision, confidenceThreshold },
+      payload: { prompt, attachedVision, confidenceThreshold, memoryContext },
     });
   }
 
@@ -104,6 +105,7 @@ class CactusWorkerClient {
 
   runWhistle(payload: {
     audioByteLength: number;
+    pcmFloat32?: Float32Array;
     fallbackTranscript?: string;
     context?: 'agent' | 'emergency';
   }): Promise<WhistleResponse> {

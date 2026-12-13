@@ -304,12 +304,14 @@ export function MedicalReportsVault({
                       onClick={(e) => {
                         e.stopPropagation();
                         void nativeBridge.haptic('light');
-                        void onDeleteReport(report.id);
+                        if (window.confirm(`Delete "${report.label}" from your offline Medical Vault?`)) {
+                          void onDeleteReport(report.id);
+                        }
                       }}
                       aria-label={`Delete ${report.label}`}
-                      className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#27272A] bg-[#141417] text-zinc-400 hover:border-rose-600 hover:text-rose-400"
+                      className="flex h-9 w-9 items-center justify-center rounded-xl border border-[#27272A] bg-[#141417] text-zinc-400 hover:border-rose-600 hover:text-rose-400"
                     >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
                     <span
                       aria-hidden="true"

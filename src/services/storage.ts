@@ -4,11 +4,14 @@ import type {
   ChecklistItem,
   ExportBundle,
   IceMedicalCard,
+  MedicalCheckupRecord,
   MedicalReportFile,
+  MemoryItem,
   NoteItem,
   StructuredRecord,
   TimerItem,
   ToolExecutionLog,
+  UserProfile,
   VisionScanResult,
 } from '../types';
 
@@ -16,31 +19,28 @@ const DB_NAME = 'cactus-offline-db';
 const DB_VERSION = 2;
 const KV_STORE = 'kv';
 const REPORTS_STORE = 'medical_reports';
-const LS_PREFIX = 'cactus_offline_v1_';
+const LS_PREFIX = 'cactus_offline_v2_';
+
+export const DEFAULT_USER_PROFILE: UserProfile = {
+  displayName: '',
+  accent: 'emerald',
+  emergencyNumber: '112',
+  customInstructions: '',
+  quickActions: ['Add Note', 'Set Timer', 'Screenshot', 'Toggle DND', 'Battery', 'Remember'],
+  autoSaveMemories: true,
+  onboardingCompleted: false,
+};
 
 export const DEFAULT_ICE_CARD: IceMedicalCard = {
-  fullName: 'Alex Morgan',
-  dateOfBirth: '1991-04-18',
-  bloodGroup: 'O+',
-  allergies: 'Penicillin, Peanuts',
-  medications: 'Albuterol inhaler (as needed)',
-  conditions: 'Mild Exercise-Induced Asthma',
-  organDonor: true,
-  contacts: [
-    {
-      id: 'ice-c1',
-      name: 'Sam Morgan',
-      relation: 'Spouse',
-      phone: '+1 555-0148',
-    },
-    {
-      id: 'ice-c2',
-      name: 'Dr. Priya Nair',
-      relation: 'Primary Care',
-      phone: '+1 555-0192',
-    },
-  ],
-  updatedAt: Date.now(),
+  fullName: '',
+  dateOfBirth: '',
+  bloodGroup: '',
+  allergies: '',
+  medications: '',
+  conditions: '',
+  organDonor: false,
+  contacts: [],
+  updatedAt: 0,
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -65,25 +65,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
 };
 
-export const INITIAL_NOTES: NoteItem[] = [
-  {
-    id: 'note-welcome',
-    title: 'Offline Go-Bag Check',
-    body: 'Power bank charged to 100%, spare USB-C cable, headlamp batteries, and printed emergency phone sheet packed.',
-    createdAt: Date.now() - 3600_000 * 5,
-    tags: ['offline', 'gear'],
-  },
-];
+export const INITIAL_NOTES: NoteItem[] = [];
 
 export const INITIAL_CHECKLISTS: ChecklistItem[] = [
   {
-    id: 'cl-travel',
-    title: 'Field Kit Checklist',
-    createdAt: Date.now() - 3600_000 * 3,
+    id: 'cl-field-kit',
+    title: 'Offline Go-Bag Checklist',
+    createdAt: Date.now() - 3600_000,
     items: [
-      { id: 'ci-1', text: 'Offline maps downloaded', done: true },
-      { id: 'ci-2', text: 'First-aid gauze & antiseptic wipes', done: false },
-      { id: 'ci-3', text: '20,000 mAh battery pack', done: false },
+      { id: 'ci-1', text: 'Charged power bank & USB-C cable', done: false },
+      { id: 'ci-2', text: 'First-aid gauze, tape & antiseptic wipes', done: false },
+      { id: 'ci-3', text: '3L drinking water & purification tablets', done: false },
     ],
   },
 ];
@@ -93,7 +85,7 @@ export const INITIAL_AUTOMATIONS: AutomationWorkflow[] = [
     id: 'auto-screen-ocr-note',
     name: 'Screenshot → Mirage OCR → Save Note',
     description:
-      'Captures the active phone screen via Shizuku, extracts all visible text with Mirage OCR, and saves a timestamped note offline.',
+      'Captures the active phone screen via Shizuku, extracts visible text with Mirage OCR, and saves a timestamped note offline.',
     enabled: true,
     trigger: 'manual',
     triggerValue: 'On demand',
@@ -142,10 +134,10 @@ export const INITIAL_AUTOMATIONS: AutomationWorkflow[] = [
       {
         id: 'st-m3',
         kind: 'save_note',
-        label: 'Log daily routine checklist note',
+        label: 'Log daily routine note',
         config: {
           titlePrefix: 'Morning Routine',
-          body: 'Checked calendar, hydration & offline battery level verified.',
+          body: 'Checked calendar, hydration & battery level.',
         },
       },
     ],
@@ -228,6 +220,42 @@ function lsRead<T>(key: string, fallback: T): T {
 }
 
 export const offlineStorage = {
+  loadUserProfile(): UserProfile {
+    const stored = lsRead<Partial<UserProfile>>('user_profile', DEFAULT_USER_PROFILE);
+    return {
+      ...DEFAULT_USER_PROFILE,
+      ...stored,
+      quickActions:
+        Array.isArray(stored.quickActions) && stored.quickActions.length > 0
+          ? stored.quickActions
+          : DEFAULT_USER_PROFILE.quickActions,
+    };
+  },
+  saveUserProfile(profile: UserProfile): Promise<void> {
+    return idbWrite('user_profile', profile);
+  },
+
+  loadMemories(): MemoryItem[] {
+    return lsRead<MemoryItem[]>('memories', []);
+  },
+  saveMemories(memories: MemoryItem[]): Promise<void> {
+    return idbWrite('memories', memories);
+  },
+
+  loadCheckups(): MedicalCheckupRecord[] {
+    return lsRead<MedicalCheckupRecord[]>('medical_checkups', []);
+  },
+  saveCheckups(checkups: MedicalCheckupRecord[]): Promise<void> {
+    return idbWrite('medical_checkups', checkups.slice(0, 50));
+  },
+
+  loadFieldBookmarks(): string[] {
+    return lsRead<string[]>('field_bookmarks', []);
+  },
+  saveFieldBookmarks(ids: string[]): Promise<void> {
+    return idbWrite('field_bookmarks', ids);
+  },
+
   loadNotes(): NoteItem[] {
     return lsRead<NoteItem[]>('notes', INITIAL_NOTES);
   },
@@ -267,7 +295,6 @@ export const offlineStorage = {
     return lsRead<VisionScanResult[]>('vision_history', []);
   },
   saveVisionHistory(scans: VisionScanResult[]): Promise<void> {
-    // Cap history to 20 most recent scans to stay fast and lean on mobile
     return idbWrite('vision_history', scans.slice(0, 20));
   },
 
@@ -322,7 +349,6 @@ export const offlineStorage = {
     return idbWrite('settings', settings);
   },
 
-  // Dedicated IndexedDB object store for binary Medical Reports (PDFs & Images)
   async loadMedicalReports(): Promise<MedicalReportFile[]> {
     const db = await openDb();
     if (!db) return lsRead<MedicalReportFile[]>('medical_reports_fallback', []);
@@ -398,8 +424,13 @@ export const offlineStorage = {
     if (!parsed || typeof parsed !== 'object') {
       throw new Error('Invalid JSON backup file.');
     }
-    if (!Array.isArray(parsed.notes) && !parsed.iceCard && !Array.isArray(parsed.toolLogs)) {
-      throw new Error('Backup JSON must include notes, tool logs, or an ICE Medical Card.');
+    if (
+      !Array.isArray(parsed.notes) &&
+      !parsed.iceCard &&
+      !Array.isArray(parsed.toolLogs) &&
+      !Array.isArray(parsed.memories)
+    ) {
+      throw new Error('Backup JSON must include notes, memories, tool logs, or an ICE card.');
     }
     return {
       schemaVersion: 2,
@@ -413,6 +444,12 @@ export const offlineStorage = {
       automations: Array.isArray(parsed.automations) ? parsed.automations : [],
       iceCard:
         parsed.iceCard && typeof parsed.iceCard === 'object' ? parsed.iceCard : DEFAULT_ICE_CARD,
+      memories: Array.isArray(parsed.memories) ? parsed.memories : undefined,
+      userProfile:
+        parsed.userProfile && typeof parsed.userProfile === 'object'
+          ? { ...DEFAULT_USER_PROFILE, ...parsed.userProfile }
+          : undefined,
+      checkups: Array.isArray(parsed.checkups) ? parsed.checkups : undefined,
     };
   },
 };

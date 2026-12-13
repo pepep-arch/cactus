@@ -1,356 +1,170 @@
-import { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import NumberFlow from '@number-flow/react';
-import type { EmergencyPlaybook, IceMedicalCard, MedicalReportFile } from '../types';
-import { EMERGENCY_PLAYBOOKS, matchEmergencyIntent } from '../data/emergencyPlaybooks';
-import { SURVIVAL_CHAPTERS, matchSurvivalIntent } from '../data/survivalManual';
-import { encodePlusCode, formatCoordinates } from '../utils/openLocationCode';
-import { offlineAudio } from '../services/audioAlerts';
-import { nativeBridge } from '../services/nativeBridge';
-import { useVoiceCapture } from '../hooks/useVoiceCapture';
-import { MedicalReportsVault } from '../components/MedicalReportsVault';
-import { SurvivalManualPanel } from '../components/SurvivalManualPanel';
+import React, { useEffect, useState } from 'react';
 import {
-  MORPH_SPRING,
-  SlidingSegmentedTabs,
-  TextShimmer,
-} from '../components/MotionPrimitives';
-import {
-  CollapsingStepChecklist,
-  TickDial,
-} from '../components/MotionWidgets';
-import {
-  Volume2,
+  AlertTriangle,
+  BookOpen,
+  Copy,
   Flashlight,
-  Zap,
-  BriefcaseMedical,
+  HeartPulse,
   MapPin,
   PhoneCall,
-  Search,
-  Mic,
-  MicOff,
-  Copy,
-  Check,
-  Edit3,
-  X,
   Plus,
-  Trash2,
-  AlertTriangle,
-  Activity,
-  BookOpen,
-  Compass,
-  FolderLock,
-  Radio,
-  ArrowRight,
-  HeartPulse,
+  Send,
   ShieldAlert,
+  Stethoscope,
+  Trash2,
+  UserCheck,
+  Volume2,
+  Zap,
 } from 'lucide-react';
+import type {
+  BridgeConfig,
+  EmergencyContact,
+  IceMedicalCard,
+  MedicalCheckupRecord,
+  MedicalReportFile,
+} from '../types';
+import {
+  FEATURED_FIELD_TIPS,
+  FIELD_DIAGRAM_PATHS,
+  FIELD_LIBRARY_TIPS,
+} from '../data/fieldLibrary';
+import { nativeBridge } from '../services/nativeBridge';
+import { offlineAudio } from '../services/audioAlerts';
+import { encodePlusCode } from '../utils/openLocationCode';
+import { MedicalReportsVault } from '../components/MedicalReportsVault';
+import { MedicalCheckupWizard } from '../components/MedicalCheckupWizard';
+import { FieldLibraryPanel } from '../components/FieldLibraryPanel';
 
 interface EmergencyTabProps {
+  emergencyNumber: string;
+  bridgeConfig: BridgeConfig;
   iceCard: IceMedicalCard;
   onSaveIceCard: (card: IceMedicalCard) => void;
   medicalReports: MedicalReportFile[];
   onAddMedicalReport: (report: MedicalReportFile) => Promise<void>;
   onDeleteMedicalReport: (id: string) => Promise<void>;
-  survivalBookmarks: string[];
-  onToggleSurvivalBookmark: (chapterId: string) => void;
-  survivalChecklists: Record<string, boolean>;
-  onToggleSurvivalChecklistItem: (itemId: string) => void;
-  initialPlaybookId?: string | null;
-  initialSurvivalChapterId?: string | null;
+  checkups: MedicalCheckupRecord[];
+  onSaveCheckup: (record: MedicalCheckupRecord) => void;
+  onDeleteCheckup: (id: string) => void;
+  fieldBookmarks: string[];
+  onToggleFieldBookmark: (id: string) => void;
+  initialTipId?: string | null;
 }
 
-interface GpsReading {
-  lat: number;
-  lng: number;
-  accuracy: number;
-  plusCode: string;
-  timestamp: number;
-  source: 'gps' | 'manual';
-}
-
-const PUBLIC_EMERGENCY_LINES = [
-  { id: 'dial-police', label: 'Police', number: '100' },
-  { id: 'dial-ambulance', label: 'Ambulance', number: '108' },
-  { id: 'dial-fire', label: 'Fire', number: '101' },
-];
-
-export function EmergencyTab({
+export const EmergencyTab: React.FC<EmergencyTabProps> = ({
+  emergencyNumber,
+  bridgeConfig,
   iceCard,
   onSaveIceCard,
   medicalReports,
   onAddMedicalReport,
   onDeleteMedicalReport,
-  survivalBookmarks,
-  onToggleSurvivalBookmark,
-  survivalChecklists,
-  onToggleSurvivalChecklistItem,
-  initialPlaybookId,
-  initialSurvivalChapterId,
-}: EmergencyTabProps) {
-  const [sirenActive, setSirenActive] = useState(false);
-  const [torchActive, setTorchActive] = useState(false);
-  const [torchMode, setTorchMode] = useState<'hardware' | 'screen-strobe'>('screen-strobe');
+  checkups,
+  onSaveCheckup,
+  onDeleteCheckup,
+  fieldBookmarks,
+  onToggleFieldBookmark,
+  initialTipId,
+}) => {
+  const [subTab, setSubTab] = useState<'quick' | 'library' | 'checkup' | 'ice'>('quick');
+  const [openTipId, setOpenTipId] = useState<string | null>(initialTipId ?? null);
+
+  // Real Hardware Torch vs Separate SOS Strobe
+  const [torchOn, setTorchOn] = useState(false);
+  const [torchStatus, setTorchStatus] = useState<string | null>(null);
   const [strobeActive, setStrobeActive] = useState(false);
-  const [strobeFlashWhite, setStrobeFlashWhite] = useState(true);
-  const [morseActive, setMorseActive] = useState(false);
-  const [morseLit, setMorseLit] = useState(false);
-  const [morseSymbol, setMorseSymbol] = useState('S (•)');
+  const [strobeWhite, setStrobeWhite] = useState(true);
+  const [sirenOn, setSirenOn] = useState(false);
+  const [cprOn, setCprOn] = useState(false);
 
-  const [lowerSection, setLowerSection] = useState<'first-aid' | 'survival' | 'vault'>(() =>
-    initialSurvivalChapterId ? 'survival' : 'first-aid'
-  );
-  const [expandedPlaybookId, setExpandedPlaybookId] = useState<string | null>(
-    initialPlaybookId && EMERGENCY_PLAYBOOKS.some((p) => p.id === initialPlaybookId)
-      ? initialPlaybookId
-      : null
-  );
-  const [expandedSurvivalChapterId, setExpandedSurvivalChapterId] = useState<string | null>(
-    initialSurvivalChapterId &&
-      SURVIVAL_CHAPTERS.some((c) => c.id === initialSurvivalChapterId)
-      ? initialSurvivalChapterId
-      : null
-  );
-  const [searchQuery, setSearchQuery] = useState('');
-  const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
-  const [isSpeaking, setIsSpeaking] = useState(false);
-  const [cprMetronomeOn, setCprMetronomeOn] = useState(false);
-  const [cprBeatPhase, setCprBeatPhase] = useState(false);
-  const [cprBeatCount, setCprBeatCount] = useState(0);
+  // Real Swipe-to-SOS 3s countdown -> actual tel:112 dialer
+  const [sosSlider, setSosSlider] = useState(0);
+  const [sosCountdown, setSosCountdown] = useState<number | null>(null);
 
-  const [iceFullScreen, setIceFullScreen] = useState(false);
-  const [iceEditing, setIceEditing] = useState(false);
-  const [draftIce, setDraftIce] = useState<IceMedicalCard>(iceCard);
-
-  const [gps, setGps] = useState<GpsReading | null>(() => {
-    try {
-      const raw = sessionStorage.getItem('cactus_last_gps_v1');
-      return raw ? (JSON.parse(raw) as GpsReading) : null;
-    } catch {
-      return null;
-    }
-  });
+  // Offline GPS Plus Code
+  const [gpsText, setGpsText] = useState<string | null>(null);
   const [gpsLoading, setGpsLoading] = useState(false);
-  const [gpsError, setGpsError] = useState<string | null>(null);
-  const [copiedLoc, setCopiedLoc] = useState(false);
+  const [gpsCopied, setGpsCopied] = useState(false);
 
-  const [voiceFeedback, setVoiceFeedback] = useState<string | null>(null);
-  const [showVoiceDrawer, setShowVoiceDrawer] = useState(false);
-
-  // Swipe-to-SOS interactive drag state
-  const sliderTrackRef = useRef<HTMLDivElement>(null);
-  const [dragProgress, setDragProgress] = useState(0);
-  const draggingRef = useRef(false);
-  const dragStartXRef = useRef(0);
+  // ICE Editor
+  const [editingIce, setEditingIce] = useState(false);
+  const [iceDraft, setIceDraft] = useState<IceMedicalCard>(iceCard);
+  const [newContactName, setNewContactName] = useState('');
+  const [newContactRelation, setNewContactRelation] = useState('');
+  const [newContactPhone, setNewContactPhone] = useState('');
 
   useEffect(() => {
-    if (initialPlaybookId && EMERGENCY_PLAYBOOKS.some((p) => p.id === initialPlaybookId)) {
-      setExpandedPlaybookId(initialPlaybookId);
-      setLowerSection('first-aid');
-    }
-  }, [initialPlaybookId]);
-
-  useEffect(() => {
-    if (
-      initialSurvivalChapterId &&
-      SURVIVAL_CHAPTERS.some((c) => c.id === initialSurvivalChapterId)
-    ) {
-      setExpandedSurvivalChapterId(initialSurvivalChapterId);
-      setLowerSection('survival');
-    }
-  }, [initialSurvivalChapterId]);
-
-  useEffect(() => {
-    setDraftIce(iceCard);
+    setIceDraft(iceCard);
   }, [iceCard]);
 
-  // Cleanup audio / speech / torch / morse on unmount
+  useEffect(() => {
+    if (initialTipId) {
+      setOpenTipId(initialTipId);
+      setSubTab('library');
+    }
+  }, [initialTipId]);
+
+  // Separate Screen SOS Strobe interval
+  useEffect(() => {
+    if (!strobeActive) return;
+    const id = window.setInterval(() => setStrobeWhite((v) => !v), 280);
+    return () => window.clearInterval(id);
+  }, [strobeActive]);
+
+  // Real 3s cancelable SOS dial countdown
+  useEffect(() => {
+    if (sosCountdown === null) return;
+    if (sosCountdown <= 0) {
+      setSosCountdown(null);
+      setSosSlider(0);
+      window.location.href = `tel:${emergencyNumber || '112'}`;
+      return;
+    }
+    const id = window.setTimeout(() => setSosCountdown((c) => (c !== null ? c - 1 : null)), 1000);
+    return () => window.clearTimeout(id);
+  }, [sosCountdown, emergencyNumber]);
+
+  // Clean up audio on unmount
   useEffect(() => {
     return () => {
       offlineAudio.stopSiren();
       offlineAudio.stopCprMetronome();
-      offlineAudio.stopMorseSos();
-      void nativeBridge.setTorch(false);
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
     };
   }, []);
 
-  // Visual pulse & 30-compression cycle sweep synced with 110 BPM CPR metronome (~545ms/beat)
-  useEffect(() => {
-    if (!cprMetronomeOn) {
-      setCprBeatPhase(false);
-      setCprBeatCount(0);
-      return;
-    }
-    setCprBeatPhase(true);
-    setCprBeatCount(1);
-    let halfTick = 0;
-    const id = window.setInterval(() => {
-      halfTick += 1;
-      setCprBeatPhase(halfTick % 2 === 0);
-      if (halfTick % 2 === 0) {
-        setCprBeatCount((prev) => (prev >= 30 ? 1 : prev + 1));
-      }
-    }, Math.round(60000 / 110 / 2));
-    return () => window.clearInterval(id);
-  }, [cprMetronomeOn]);
-
-  // SOS Screen Strobe timer
-  useEffect(() => {
-    if (!strobeActive) return;
-    const id = window.setInterval(() => {
-      setStrobeFlashWhite((prev) => !prev);
-    }, 220);
-    return () => window.clearInterval(id);
-  }, [strobeActive]);
-
-  const expandedPlaybook: EmergencyPlaybook | null = expandedPlaybookId
-    ? EMERGENCY_PLAYBOOKS.find((p) => p.id === expandedPlaybookId) ?? null
-    : null;
-
-  useEffect(() => {
-    if (!expandedPlaybook) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-        }
-        setIsSpeaking(false);
-        setExpandedPlaybookId(null);
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [expandedPlaybook]);
-
-  const toggleSiren = () => {
-    void nativeBridge.haptic('heavy');
-    if (sirenActive) {
-      offlineAudio.stopSiren();
-      setSirenActive(false);
+  const handleToggleTorch = async () => {
+    const next = !torchOn;
+    void nativeBridge.haptic('medium');
+    const mode = await nativeBridge.setTorch(next, bridgeConfig);
+    if (mode === 'hardware') {
+      setTorchOn(next);
+      setTorchStatus(next ? 'Hardware LED flashlight ON' : 'Hardware LED flashlight OFF');
     } else {
-      if (morseActive) {
-        offlineAudio.stopMorseSos();
-        setMorseActive(false);
-        setMorseLit(false);
-      }
-      offlineAudio.startSiren();
-      setSirenActive(true);
+      setTorchOn(false);
+      setTorchStatus(
+        'Hardware torch unavailable — start Termux bridge (termux-torch) or grant camera access.'
+      );
     }
+    setTimeout(() => setTorchStatus(null), 3500);
   };
 
-  const toggleTorch = async () => {
-    void nativeBridge.haptic('heavy');
-    if (torchActive) {
-      await nativeBridge.setTorch(false);
-      setTorchActive(false);
-      return;
-    }
-    if (strobeActive) setStrobeActive(false);
-    if (morseActive) {
-      offlineAudio.stopMorseSos();
-      setMorseActive(false);
-      setMorseLit(false);
-    }
-    const mode = await nativeBridge.setTorch(true);
-    setTorchMode(mode);
-    setTorchActive(true);
+  const handleToggleSiren = () => {
+    const next = !sirenOn;
+    setSirenOn(next);
+    if (next) offlineAudio.startSiren();
+    else offlineAudio.stopSiren();
   };
 
-  const toggleStrobe = async () => {
-    void nativeBridge.haptic('heavy');
-    if (strobeActive) {
-      setStrobeActive(false);
-      return;
-    }
-    if (torchActive) {
-      await nativeBridge.setTorch(false);
-      setTorchActive(false);
-    }
-    if (morseActive) {
-      offlineAudio.stopMorseSos();
-      setMorseActive(false);
-      setMorseLit(false);
-    }
-    setStrobeActive(true);
+  const handleToggleCpr = () => {
+    const next = !cprOn;
+    setCprOn(next);
+    if (next) offlineAudio.startCprMetronome(110);
+    else offlineAudio.stopCprMetronome();
   };
 
-  const toggleMorseSos = async () => {
-    void nativeBridge.haptic('heavy');
-    if (morseActive) {
-      offlineAudio.stopMorseSos();
-      await nativeBridge.setTorch(false);
-      setMorseActive(false);
-      setMorseLit(false);
-      return;
-    }
-    if (sirenActive) {
-      offlineAudio.stopSiren();
-      setSirenActive(false);
-    }
-    if (torchActive) {
-      await nativeBridge.setTorch(false);
-      setTorchActive(false);
-    }
-    if (strobeActive) {
-      setStrobeActive(false);
-    }
-    setMorseActive(true);
-    offlineAudio.startMorseSos((isLit, symbolLabel) => {
-      setMorseLit(isLit);
-      setMorseSymbol(symbolLabel);
-      void nativeBridge.setTorch(isLit);
-    });
-  };
-
-  const triggerCombinedSos = () => {
-    void nativeBridge.haptic('heavy');
-    if (sirenActive || strobeActive) {
-      offlineAudio.stopSiren();
-      setSirenActive(false);
-      setStrobeActive(false);
-    } else {
-      if (morseActive) {
-        offlineAudio.stopMorseSos();
-        setMorseActive(false);
-        setMorseLit(false);
-      }
-      offlineAudio.startSiren();
-      setSirenActive(true);
-      setStrobeActive(true);
-    }
-  };
-
-  const handleSliderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    draggingRef.current = true;
-    dragStartXRef.current = e.clientX;
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-
-  const handleSliderPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current || !sliderTrackRef.current) return;
-    const width = Math.max(120, sliderTrackRef.current.clientWidth - 56);
-    const delta = Math.max(0, Math.min(width, e.clientX - dragStartXRef.current));
-    setDragProgress(delta / width);
-  };
-
-  const handleSliderPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    e.currentTarget.releasePointerCapture(e.pointerId);
-    if (dragProgress >= 0.62) {
-      triggerCombinedSos();
-    }
-    setDragProgress(0);
-  };
-
-  const fetchOfflineGps = () => {
-    void nativeBridge.haptic('light');
-    setGpsError(null);
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsError('Device GPS API is unavailable in this browser.');
+  const handleLocateGps = () => {
+    if (!navigator.geolocation) {
+      setGpsText('GPS unavailable on this browser.');
       return;
     }
     setGpsLoading(true);
@@ -358,1198 +172,524 @@ export function EmergencyTab({
       (pos) => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
-        const reading: GpsReading = {
-          lat,
-          lng,
-          accuracy: Math.round(pos.coords.accuracy),
-          plusCode: encodePlusCode(lat, lng, 11),
-          timestamp: Date.now(),
-          source: 'gps',
-        };
-        setGps(reading);
-        try {
-          sessionStorage.setItem('cactus_last_gps_v1', JSON.stringify(reading));
-        } catch {
-          // Ignore storage error
-        }
+        const plus = encodePlusCode(lat, lng, 10);
+        setGpsText(`${plus} (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
         setGpsLoading(false);
       },
-      (err) => {
+      () => {
+        setGpsText('Could not get GPS fix. Step toward open sky and retry.');
         setGpsLoading(false);
-        setGpsError(
-          err.code === 1
-            ? 'Location permission denied. Allow GPS access or test with sample coordinates.'
-            : 'Unable to lock satellite fix indoors. Try outdoors or load test coordinates.'
-        );
       },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+      { enableHighAccuracy: true, timeout: 10000 }
     );
   };
 
-  const loadSampleFix = () => {
-    const lat = 37.422;
-    const lng = -122.0841;
-    setGpsError(null);
-    const reading: GpsReading = {
-      lat,
-      lng,
-      accuracy: 8,
-      plusCode: encodePlusCode(lat, lng, 11),
-      timestamp: Date.now(),
-      source: 'manual',
+  const handleCopyGps = async () => {
+    if (!gpsText) return;
+    await nativeBridge.copyText(`SOS Location: ${gpsText}`);
+    setGpsCopied(true);
+    setTimeout(() => setGpsCopied(false), 2000);
+  };
+
+  const primaryIcePhone = iceCard.contacts[0]?.phone;
+  const smsBody = encodeURIComponent(
+    `EMERGENCY SOS${gpsText ? ` — My GPS: ${gpsText}` : ''}. Please call or send help.`
+  );
+
+  const handleAddContact = () => {
+    if (!newContactName.trim() || !newContactPhone.trim()) return;
+    const contact: EmergencyContact = {
+      id: `ice-${Date.now()}`,
+      name: newContactName.trim(),
+      relation: newContactRelation.trim() || 'Emergency Contact',
+      phone: newContactPhone.trim(),
     };
-    setGps(reading);
-    try {
-      sessionStorage.setItem('cactus_last_gps_v1', JSON.stringify(reading));
-    } catch {
-      // Ignore storage error
-    }
+    setIceDraft((prev) => ({ ...prev, contacts: [...prev.contacts, contact] }));
+    setNewContactName('');
+    setNewContactRelation('');
+    setNewContactPhone('');
   };
 
-  const copyLocation = async () => {
-    if (!gps) return;
-    const text = `SOS Location · Plus Code: ${gps.plusCode} · GPS: ${gps.lat.toFixed(
-      5
-    )}, ${gps.lng.toFixed(5)} (±${gps.accuracy}m)`;
-    const ok = await nativeBridge.copyText(text);
-    if (ok) {
-      setCopiedLoc(true);
-      window.setTimeout(() => setCopiedLoc(false), 1600);
-    }
+  const handleSaveIce = () => {
+    onSaveIceCard({ ...iceDraft, updatedAt: Date.now() });
+    setEditingIce(false);
   };
 
-  const toggleReadAloud = (playbook: EmergencyPlaybook) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (isSpeaking) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const script = [
-      `Reference only, call emergency services. ${playbook.title}. ${playbook.callEmergencyNote}`,
-      ...playbook.steps.map((s, idx) => `Step ${idx + 1}. ${s.instruction}. ${s.detail}`),
-    ].join(' ');
-    const utterance = new SpeechSynthesisUtterance(script);
-    utterance.rate = 0.96;
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-    setIsSpeaking(true);
-    window.speechSynthesis.speak(utterance);
+  const openProtocol = (tipId: string) => {
+    setOpenTipId(tipId);
+    setSubTab('library');
   };
-
-  const toggleCprMetronome = () => {
-    void nativeBridge.haptic('medium');
-    if (cprMetronomeOn) {
-      offlineAudio.stopCprMetronome();
-      setCprMetronomeOn(false);
-    } else {
-      offlineAudio.startCprMetronome(110);
-      setCprMetronomeOn(true);
-    }
-  };
-
-  const routeEmergencyVoiceCommand = (transcript: string) => {
-    const survivalMatch = matchSurvivalIntent(transcript);
-    const emergencyIntent = matchEmergencyIntent(transcript);
-
-    if (
-      survivalMatch &&
-      (emergencyIntent.type === 'none' ||
-        survivalMatch.matchedKeyword.length >=
-          (emergencyIntent.type === 'playbook' ? emergencyIntent.matchedKeyword.length : 0))
-    ) {
-      const ch = SURVIVAL_CHAPTERS.find((c) => c.id === survivalMatch.chapterId);
-      setExpandedSurvivalChapterId(survivalMatch.chapterId);
-      setLowerSection('survival');
-      setVoiceFeedback(
-        `Matched "${survivalMatch.matchedKeyword}" → Opened Survival Manual: ${ch?.title ?? survivalMatch.chapterId} (0ms offline)`
-      );
-      setShowVoiceDrawer(false);
-      return;
-    }
-
-    if (emergencyIntent.type === 'playbook') {
-      const pb = EMERGENCY_PLAYBOOKS.find((p) => p.id === emergencyIntent.playbookId);
-      setExpandedPlaybookId(emergencyIntent.playbookId);
-      setLowerSection('first-aid');
-      setVoiceFeedback(
-        `Matched "${emergencyIntent.matchedKeyword}" → Opened First Aid: ${pb?.title ?? emergencyIntent.playbookId} (0ms deterministic)`
-      );
-      setShowVoiceDrawer(false);
-    } else if (emergencyIntent.type === 'siren') {
-      if (!sirenActive) {
-        offlineAudio.startSiren();
-        setSirenActive(true);
-      }
-      setVoiceFeedback('Matched SOS Siren → Distress alarm activated');
-      setShowVoiceDrawer(false);
-    } else if (emergencyIntent.type === 'ice_card') {
-      setIceFullScreen(true);
-      setVoiceFeedback('Matched ICE Card → High-contrast medical card opened');
-      setShowVoiceDrawer(false);
-    } else if (emergencyIntent.type === 'gps') {
-      fetchOfflineGps();
-      setVoiceFeedback('Matched GPS Locator → Reading satellite coordinates');
-      setShowVoiceDrawer(false);
-    } else {
-      setVoiceFeedback(
-        `Heard "${transcript}". Say Purify water, ORS recipe, Morse code SOS, 72-hour Go-Bag, CPR, Bleeding, Choking, Siren, or ICE Card.`
-      );
-    }
-  };
-
-  const { isListening, isTranscribing, liveCaption, startListening, stopListening } =
-    useVoiceCapture('emergency', (transcript) => {
-      routeEmergencyVoiceCommand(transcript);
-    });
-
-  const filteredPlaybooks = EMERGENCY_PLAYBOOKS.filter((pb) => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      pb.title.toLowerCase().includes(q) ||
-      pb.category.toLowerCase().includes(q) ||
-      pb.keywords.some((k) => k.includes(q))
-    );
-  });
-
-  const handleSaveIceForm = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSaveIceCard({ ...draftIce, updatedAt: Date.now() });
-    setIceEditing(false);
-    void nativeBridge.haptic('medium');
-  };
-
-  const sosArmed = sirenActive || strobeActive;
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 sm:px-6 pt-4 pb-32">
-      {/* Live SOS Morse Active Banner (visible across all Emergency sub-tabs) */}
-      {morseActive && (
+    <div className="max-w-2xl mx-auto px-4 pt-3 pb-28 space-y-4">
+      {/* Full-Screen SOS Strobe Overlay (Separate from Hardware Torch) */}
+      {strobeActive && (
         <div
-          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs font-semibold transition-colors ${
-            morseLit
-              ? 'border-zinc-100 bg-zinc-100 text-[#09090B]'
-              : 'border-rose-500/50 bg-[#2A1215] text-rose-100'
+          onClick={() => setStrobeActive(false)}
+          className={`fixed inset-0 z-50 flex flex-col items-center justify-center p-6 cursor-pointer ${
+            strobeWhite ? 'bg-white text-black' : 'bg-black text-white'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="font-mono tabular-nums">
-              SOS MORSE ACTIVE (• • • — — — • • •) · {morseSymbol}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => void toggleMorseSos()}
-            className="min-h-[34px] rounded-full bg-[#09090B] px-3.5 text-xs font-semibold text-zinc-100 hover:bg-zinc-900"
-          >
-            Stop SOS Morse
-          </button>
+          <Zap className="w-16 h-16 mb-4" />
+          <div className="text-3xl font-black tracking-widest">SOS STROBE</div>
+          <p className="text-sm mt-2 font-semibold">Tap anywhere to stop</p>
         </div>
       )}
 
-      {/* Hero SOS Control Console matching reference Screen 03 (CPR Dial + 2x2 Grid + Swipe SOS + GPS) */}
-      <section
-        aria-label="Instant emergency tools"
-        className="grid grid-cols-1 gap-5 lg:grid-cols-[310px_1fr] lg:items-center"
-      >
-        {/* Left / Top: Circular 110 BPM CPR Metronome Perimeter Tick-Mark Dial */}
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-[#27272A] bg-[#141417]/60 px-5 py-6">
-          <button
-            type="button"
-            onClick={toggleCprMetronome}
-            aria-pressed={cprMetronomeOn}
-            aria-label={
-              cprMetronomeOn
-                ? 'Stop 110 BPM CPR Metronome'
-                : 'Start 110 BPM CPR Metronome'
-            }
-            className="group relative flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
-          >
-            <TickDial
-              size={192}
-              ticks={60}
-              tone="emergency"
-              progress={cprMetronomeOn ? Math.max(0.08, cprBeatCount / 30) : 0.28}
-              pulsing={cprMetronomeOn && cprBeatPhase}
-              centerTop={
-                <span className="font-mono text-[10px] font-semibold tracking-widest text-rose-400 uppercase tabular-nums">
-                  {cprMetronomeOn ? `CYCLE ${cprBeatCount}/30` : 'CPR PACE'}
-                </span>
-              }
-              centerMain={
-                <NumberFlow
-                  value={110}
-                  className={`font-display text-4xl font-bold tracking-tight tabular-nums ${
-                    cprMetronomeOn && cprBeatPhase ? 'text-rose-400' : 'text-zinc-50'
-                  }`}
-                />
-              }
-              centerSub="BPM"
-            />
-          </button>
+      {/* Real 3-Second Cancelable SOS Dial Countdown Modal */}
+      {sosCountdown !== null && (
+        <div className="fixed inset-0 z-50 bg-red-950/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-5">
+          <div className="w-24 h-24 rounded-full bg-red-600 flex items-center justify-center text-5xl font-black text-white shadow-2xl">
+            {sosCountdown}
+          </div>
+          <div>
+            <h2 className="text-2xl font-bold text-white">Dialing {emergencyNumber || '112'}…</h2>
+            <p className="text-sm text-red-200 mt-1">
+              Opening your phone dialer automatically in {sosCountdown}s.
+            </p>
+          </div>
+          <div className="flex flex-col w-full max-w-xs gap-2.5">
+            <a
+              href={`tel:${emergencyNumber || '112'}`}
+              className="w-full py-3.5 rounded-2xl bg-white text-red-700 font-bold text-sm flex items-center justify-center gap-2"
+            >
+              <PhoneCall className="w-4 h-4" /> Dial {emergencyNumber || '112'} Now
+            </a>
+            {primaryIcePhone && (
+              <a
+                href={`sms:${primaryIcePhone}?body=${smsBody}`}
+                className="w-full py-3 rounded-2xl bg-red-800/80 border border-red-400/40 text-white font-semibold text-xs flex items-center justify-center gap-2"
+              >
+                <Send className="w-3.5 h-3.5" /> SMS GPS to {iceCard.contacts[0].name}
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSosCountdown(null);
+                setSosSlider(0);
+              }}
+              className="w-full py-3 rounded-2xl bg-black/50 border border-white/20 text-white font-semibold text-sm"
+            >
+              Cancel SOS
+            </button>
+          </div>
+        </div>
+      )}
 
-          <p className="mt-4 text-[11px] font-medium tracking-[0.16em] text-zinc-400 uppercase text-center">
-            {cprMetronomeOn
-              ? 'CPR METRONOME ACTIVE · TAP TO STOP'
-              : 'CPR METRONOME · PUSH TO RHYTHM'}
-          </p>
+      {/* Top Real SOS Dialer + Hardware Utilities Card */}
+      <div className="p-4 rounded-2xl bg-gradient-to-b from-red-950/40 to-zinc-950 border border-red-500/30 space-y-3">
+        {/* Swipe-to-SOS Dial Slider */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="font-semibold text-red-300 uppercase tracking-wider flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5" /> Swipe to Call {emergencyNumber || '112'}
+            </span>
+            <span className="text-zinc-500">Zero-AI · Instant Offline</span>
+          </div>
+          <div className="relative h-12 rounded-2xl bg-zinc-900 border border-red-500/40 flex items-center px-3 overflow-hidden">
+            <div
+              className="absolute inset-y-0 left-0 bg-red-600/35 pointer-events-none transition-all"
+              style={{ width: `${sosSlider}%` }}
+            />
+            <span className="w-full text-center text-xs font-bold tracking-wide text-red-200 pointer-events-none">
+              SLIDE RIGHT TO DIAL {emergencyNumber || '112'} →
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={sosSlider}
+              aria-label={`Swipe right to dial ${emergencyNumber || '112'}`}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setSosSlider(v);
+                if (v >= 92) {
+                  void nativeBridge.haptic('heavy');
+                  setSosCountdown(3);
+                }
+              }}
+              onPointerUp={() => {
+                if (sosSlider < 92) setSosSlider(0);
+              }}
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            />
+          </div>
         </div>
 
-        {/* Right / Below: 2x2 Minimal Core SOS Tile Grid + Swipe-to-SOS + GPS & Quick-Dial */}
-        <div className="flex flex-col gap-3">
-          {/* 2x2 Core Tiles matching reference Screen 03: Call 112 | Torch | Siren | ICE Card */}
-          <div className="grid grid-cols-2 gap-3">
-            {/* 1. Call 112 */}
-            <a
-              href="tel:112"
-              className="flex min-h-[96px] flex-col items-center justify-center gap-2 rounded-2xl border border-[#27272A] bg-[#141417] p-4 text-center transition-colors hover:border-rose-500/40 hover:bg-[#1A1315]"
-            >
-              <PhoneCall className="h-5 w-5 text-rose-400" strokeWidth={1.85} aria-hidden="true" />
-              <span className="font-display text-sm font-semibold text-zinc-100 tabular-nums">
-                Call 112
-              </span>
-            </a>
-
-            {/* 2. Torch / Flashlight */}
-            <button
-              type="button"
-              aria-pressed={torchActive}
-              onClick={() => void toggleTorch()}
-              className={`flex min-h-[96px] flex-col items-center justify-center gap-2 rounded-2xl border p-4 text-center transition-colors ${
-                torchActive
-                  ? 'border-zinc-100 bg-zinc-100 text-[#09090B]'
-                  : 'border-[#27272A] bg-[#141417] text-zinc-100 hover:border-rose-500/40 hover:bg-[#1A1315]'
-              }`}
-            >
-              <Flashlight
-                className={`h-5 w-5 ${torchActive ? 'text-[#09090B]' : 'text-rose-400'}`}
-                strokeWidth={1.85}
-                aria-hidden="true"
-              />
-              <span className="font-display text-sm font-semibold">
-                {torchActive ? 'Torch On' : 'Torch'}
-              </span>
-            </button>
-
-            {/* 3. Loud Siren */}
-            <button
-              type="button"
-              aria-pressed={sirenActive}
-              onClick={toggleSiren}
-              className={`flex min-h-[96px] flex-col items-center justify-center gap-2 rounded-2xl border p-4 text-center transition-colors ${
-                sirenActive
-                  ? 'border-rose-500/70 bg-[#3B1519] text-rose-100'
-                  : 'border-[#27272A] bg-[#141417] text-zinc-100 hover:border-rose-500/40 hover:bg-[#1A1315]'
-              }`}
-            >
-              <Volume2
-                className={`h-5 w-5 ${sirenActive ? 'text-rose-300' : 'text-rose-400'}`}
-                strokeWidth={1.85}
-                aria-hidden="true"
-              />
-              <span className="font-display text-sm font-semibold">
-                {sirenActive ? 'Siren Active' : 'Siren'}
-              </span>
-            </button>
-
-            {/* 4. ICE Card */}
-            <div className="relative flex min-h-[96px] flex-col items-center justify-center rounded-2xl border border-[#27272A] bg-[#141417] transition-colors hover:border-rose-500/40 hover:bg-[#1A1315]">
-              <button
-                type="button"
-                onClick={() => setIceFullScreen(true)}
-                className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center"
-              >
-                <BriefcaseMedical
-                  className="h-5 w-5 text-rose-400"
-                  strokeWidth={1.85}
-                  aria-hidden="true"
-                />
-                <span className="font-display text-sm font-semibold text-zinc-100">
-                  ICE Card
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setIceEditing(true)}
-                aria-label="Edit ICE Medical Card"
-                className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-[#222227] hover:text-zinc-200"
-              >
-                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          {/* Interactive "Swipe to trigger SOS →" Pill Slider matching reference Screen 03 */}
-          <div
-            ref={sliderTrackRef}
-            onPointerDown={handleSliderPointerDown}
-            onPointerMove={handleSliderPointerMove}
-            onPointerUp={handleSliderPointerUp}
-            onPointerCancel={handleSliderPointerUp}
-            className={`relative flex h-14 w-full select-none items-center rounded-full border p-1.5 transition-colors touch-none ${
-              sosArmed
-                ? 'border-rose-500/70 bg-[#4A171C]'
-                : 'border-rose-900/60 bg-[#2C1417]'
+        {/* 4 Hardware Emergency Utility Buttons */}
+        <div className="grid grid-cols-4 gap-2">
+          <button
+            type="button"
+            onClick={() => void handleToggleTorch()}
+            className={`py-2.5 px-2 rounded-xl border text-[11px] font-semibold flex flex-col items-center gap-1 transition-colors ${
+              torchOn
+                ? 'bg-amber-400 text-zinc-950 border-amber-300'
+                : 'bg-zinc-900/90 text-zinc-200 border-zinc-800 hover:border-zinc-700'
             }`}
           >
-            <div
-              style={{
-                transform: `translateX(${Math.round(dragProgress * 180)}px)`,
-              }}
-              className="relative z-10 flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-rose-500 text-white shadow-sm transition-transform duration-75"
-              aria-hidden="true"
-            >
-              {sosArmed && <Zap className="h-4 w-4" />}
-            </div>
-            <button
-              type="button"
-              onClick={triggerCombinedSos}
-              className="absolute inset-0 flex items-center justify-center gap-2 rounded-full text-sm font-medium text-rose-200 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-            >
-              <span>{sosArmed ? 'SOS Active — Tap to Stop' : 'Swipe to trigger SOS'}</span>
-              {!sosArmed && <ArrowRight className="h-4 w-4 text-rose-300" aria-hidden="true" />}
-            </button>
-          </div>
+            <Flashlight className="w-4 h-4" />
+            <span>{torchOn ? 'Torch ON' : 'Torch'}</span>
+          </button>
 
-          {/* Offline GPS + Plus Code + Quick-Dial & SOS Strobe Strip */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {/* Offline GPS + Plus Code */}
-            <div className="flex flex-col justify-between rounded-2xl border border-[#27272A] bg-[#141417] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-                  <MapPin className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                  <span>Offline GPS + Plus Code</span>
-                </span>
-                {gps && (
-                  <button
-                    type="button"
-                    onClick={() => void copyLocation()}
-                    aria-label="Copy GPS and Plus Code"
-                    className="inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 text-[11px] font-medium text-zinc-300 hover:bg-[#1C1C21]"
-                  >
-                    {copiedLoc ? (
-                      <Check className="h-3 w-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    <span>{copiedLoc ? 'Copied' : 'Copy'}</span>
-                  </button>
-                )}
-              </div>
-
-              {gps ? (
-                <div className="mt-1.5">
-                  <p className="font-mono text-sm font-bold text-rose-300 tabular-nums">
-                    {gps.plusCode}
-                  </p>
-                  <p className="font-mono text-[11px] text-zinc-400 tabular-nums">
-                    {formatCoordinates(gps.lat, gps.lng)} · ±{gps.accuracy}m
-                  </p>
-                </div>
-              ) : (
-                <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
-                  {gpsError ?? 'Satellite GPS + Open Location Code 100% offline.'}
-                </p>
-              )}
-
-              <div className="mt-2.5 flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={gpsLoading}
-                  onClick={fetchOfflineGps}
-                  className="inline-flex min-h-[36px] flex-1 items-center justify-center rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-xs font-medium text-zinc-200 hover:border-rose-500/40 whitespace-nowrap"
-                >
-                  {gpsLoading ? 'Locking GPS…' : gps ? 'Refresh Fix' : 'Locate GPS'}
-                </button>
-                {!gps && (
-                  <button
-                    type="button"
-                    onClick={loadSampleFix}
-                    className="min-h-[36px] rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-[11px] font-medium text-zinc-400 hover:text-zinc-100 whitespace-nowrap"
-                  >
-                    Test Fix
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Quick-Dial + Strobe + ICE Summary */}
-            <div className="flex flex-col justify-between rounded-2xl border border-[#27272A] bg-[#141417] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-zinc-100">Quick Dial &amp; Beacon</span>
-                <button
-                  type="button"
-                  aria-pressed={strobeActive}
-                  onClick={() => void toggleStrobe()}
-                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
-                    strobeActive
-                      ? 'border-rose-500/70 bg-[#3B1519] text-rose-200'
-                      : 'border-[#27272A] bg-[#09090B] text-zinc-300 hover:border-rose-500/40'
-                  }`}
-                >
-                  <Zap className="h-3 w-3 text-rose-400" aria-hidden="true" />
-                  <span>{strobeActive ? 'Strobe On' : 'SOS Strobe'}</span>
-                </button>
-              </div>
-
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {PUBLIC_EMERGENCY_LINES.map((line) => (
-                  <a
-                    key={line.id}
-                    href={`tel:${line.number}`}
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 text-[11px] font-medium text-zinc-200 hover:border-rose-500/40 whitespace-nowrap tabular-nums"
-                  >
-                    <span>{line.label}</span>
-                    <span className="font-mono text-rose-300">{line.number}</span>
-                  </a>
-                ))}
-                {iceCard.contacts
-                  .filter((c) => c.phone.trim())
-                  .slice(0, 2)
-                  .map((contact) => (
-                    <a
-                      key={contact.id}
-                      href={`tel:${contact.phone.replace(/[^+\d]/g, '')}`}
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#27272A] bg-[#09090B] px-2.5 text-[11px] text-zinc-300 hover:border-rose-500/40 whitespace-nowrap"
-                    >
-                      <span>ICE · {contact.name}</span>
-                    </a>
-                  ))}
-              </div>
-
-              <p className="mt-2 text-[11px] text-zinc-500 truncate">
-                {iceCard.fullName} · Blood{' '}
-                <span className="font-mono text-rose-300">{iceCard.bloodGroup}</span> · Reference only — call emergency services.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {voiceFeedback && (
-        <div className="flex items-center justify-between gap-2 rounded-2xl border border-rose-900/60 bg-[#221215] px-4 py-2.5 text-xs text-rose-200">
-          <span>{voiceFeedback}</span>
           <button
             type="button"
-            onClick={() => setVoiceFeedback(null)}
-            aria-label="Dismiss voice status"
-            className="text-rose-300 hover:text-white"
+            onClick={() => setStrobeActive(true)}
+            className="py-2.5 px-2 rounded-xl border bg-zinc-900/90 text-zinc-200 border-zinc-800 hover:border-zinc-700 text-[11px] font-semibold flex flex-col items-center gap-1"
           >
-            <X className="h-4 w-4" />
+            <Zap className="w-4 h-4 text-amber-400" />
+            <span>SOS Strobe</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleSiren}
+            className={`py-2.5 px-2 rounded-xl border text-[11px] font-semibold flex flex-col items-center gap-1 transition-colors ${
+              sirenOn
+                ? 'bg-red-600 text-white border-red-400 animate-pulse'
+                : 'bg-zinc-900/90 text-zinc-200 border-zinc-800 hover:border-zinc-700'
+            }`}
+          >
+            <Volume2 className="w-4 h-4" />
+            <span>{sirenOn ? 'Stop Siren' : 'Siren'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleCpr}
+            className={`py-2.5 px-2 rounded-xl border text-[11px] font-semibold flex flex-col items-center gap-1 transition-colors ${
+              cprOn
+                ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
+                : 'bg-zinc-900/90 text-zinc-200 border-zinc-800 hover:border-zinc-700'
+            }`}
+          >
+            <HeartPulse className="w-4 h-4" />
+            <span>{cprOn ? '110 BPM' : 'CPR Beat'}</span>
           </button>
         </div>
-      )}
 
-      {/* Three Clean Sliding Segmented Sub-Tabs: First Aid | Survival Manual | Medical Vault */}
-      <SlidingSegmentedTabs
-        layoutId="emergency-subtab-pill"
-        ariaLabel="Emergency reference sections"
-        tone="emergency"
-        value={lowerSection}
-        onChange={setLowerSection}
-        options={[
-          {
-            id: 'first-aid',
-            label: 'First Aid',
-            count: EMERGENCY_PLAYBOOKS.length,
-            icon: <BookOpen className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-rose-400" aria-hidden="true" />,
-          },
-          {
-            id: 'survival',
-            label: 'Survival Manual',
-            shortLabel: 'Survival',
-            count: SURVIVAL_CHAPTERS.length,
-            icon: <Compass className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-rose-400" aria-hidden="true" />,
-          },
-          {
-            id: 'vault',
-            label: 'Medical Vault',
-            shortLabel: 'Med Vault',
-            count: medicalReports.length,
-            icon: <FolderLock className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-rose-400" aria-hidden="true" />,
-          },
-        ]}
-      />
-
-      {/* Sub-Tab Content */}
-      {lowerSection === 'survival' ? (
-        <SurvivalManualPanel
-          expandedChapterId={expandedSurvivalChapterId}
-          onExpandedChapterChange={setExpandedSurvivalChapterId}
-          bookmarks={survivalBookmarks}
-          onToggleBookmark={onToggleSurvivalBookmark}
-          checklistState={survivalChecklists}
-          onToggleChecklistItem={onToggleSurvivalChecklistItem}
-          morseActive={morseActive}
-          morseLit={morseLit}
-          morseSymbol={morseSymbol}
-          onToggleMorseSos={() => void toggleMorseSos()}
-        />
-      ) : lowerSection === 'vault' ? (
-        <MedicalReportsVault
-          reports={medicalReports}
-          onAddReport={onAddMedicalReport}
-          onDeleteReport={onDeleteMedicalReport}
-        />
-      ) : (
-        /* First Aid: Searchable Morphing Playbook Card Grid + Detail Modal */
-        <div className="flex flex-col gap-4">
-          <div className="rounded-2xl border border-[#27272A] bg-[#141417] p-3.5">
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div className="relative flex-1">
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
-                  aria-hidden="true"
-                />
-                <label htmlFor="playbook-search" className="sr-only">
-                  Search emergency playbooks
-                </label>
-                <input
-                  id="playbook-search"
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search CPR, snake bite, fever, allergy…"
-                  className="min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] pl-9 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500/60 focus:outline-none"
-                />
-              </div>
-              <span className="font-mono text-[11px] text-zinc-500 whitespace-nowrap tabular-nums">
-                {filteredPlaybooks.length} verified offline protocols · Tap any card
-              </span>
-            </div>
-          </div>
-
-          <section aria-label="Verified offline emergency playbooks">
-            {filteredPlaybooks.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-[#27272A] bg-[#141417] px-4 py-8 text-center">
-                <p className="text-xs font-medium text-zinc-300">
-                  No matching First Aid protocols found.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="mt-2 text-xs font-semibold text-rose-400 hover:text-rose-300"
-                >
-                  Clear search
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {filteredPlaybooks.map((pb) => {
-                  const doneSteps = pb.steps.filter((s) => Boolean(checkedSteps[s.id])).length;
-                  return (
-                    <motion.button
-                      key={pb.id}
-                      layoutId={`firstaid-card-${pb.id}`}
-                      transition={MORPH_SPRING}
-                      type="button"
-                      onClick={() => {
-                        void nativeBridge.haptic('light');
-                        setExpandedPlaybookId(pb.id);
-                      }}
-                      className="group flex flex-col justify-between rounded-2xl border border-[#27272A] bg-[#141417] p-4 text-left transition-colors hover:border-rose-500/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-rose-400 tabular-nums">
-                          <span>
-                            {pb.category} · {pb.steps.length} steps
-                          </span>
-                          {pb.hasCprMetronome && (
-                            <span className="font-mono text-[10px] text-rose-300">110 BPM</span>
-                          )}
-                        </div>
-                        <motion.h3
-                          layoutId={`firstaid-title-${pb.id}`}
-                          transition={MORPH_SPRING}
-                          className="mt-1.5 font-display text-base font-semibold leading-snug text-zinc-50"
-                        >
-                          {pb.title}
-                        </motion.h3>
-                        <motion.p
-                          layoutId={`firstaid-sub-${pb.id}`}
-                          transition={MORPH_SPRING}
-                          className="mt-1.5 text-xs leading-relaxed text-zinc-400 line-clamp-2"
-                        >
-                          {pb.summary}
-                        </motion.p>
-                      </div>
-
-                      <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#27272A]/80 pt-3">
-                        <span className="truncate font-mono text-[11px] text-zinc-500 tabular-nums">
-                          {pb.sourceAttribution}
-                          {doneSteps > 0 ? ` · ${doneSteps}/${pb.steps.length}` : ''}
-                        </span>
-                        <span
-                          aria-hidden="true"
-                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#27272A] bg-[#1C1C21] text-zinc-300 transition-colors group-hover:border-rose-500/40 group-hover:text-white"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                        </span>
-                      </div>
-                    </motion.button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {/* Morphed Full First Aid Detail Modal */}
-          <AnimatePresence>
-            {expandedPlaybook && (
-              <motion.div
-                key="firstaid-backdrop"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                onClick={() => {
-                  if (isSpeaking && 'speechSynthesis' in window) {
-                    window.speechSynthesis.cancel();
-                    setIsSpeaking(false);
-                  }
-                  setExpandedPlaybookId(null);
-                }}
-                className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm"
-                aria-hidden="true"
-              />
-            )}
-          </AnimatePresence>
-
-          {expandedPlaybook && (
-            <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5">
-              <motion.section
-                layoutId={`firstaid-card-${expandedPlaybook.id}`}
-                transition={MORPH_SPRING}
-                role="dialog"
-                aria-modal="true"
-                aria-label={`${expandedPlaybook.title} protocol`}
-                className="pointer-events-auto relative flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-[#27272A] bg-[#141417] shadow-[0_24px_70px_rgba(0,0,0,0.85)]"
-              >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void nativeBridge.haptic('light');
-                      if (isSpeaking && 'speechSynthesis' in window) {
-                        window.speechSynthesis.cancel();
-                        setIsSpeaking(false);
-                      }
-                      setExpandedPlaybookId(null);
-                    }}
-                    aria-label="Close playbook detail"
-                    className="absolute right-4 top-4 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-[#27272A] bg-[#1C1C21]/95 text-zinc-200 transition-colors hover:bg-[#27272A] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/70"
-                  >
-                    <X className="h-4 w-4" aria-hidden="true" />
-                  </button>
-
-                  <div className="flex flex-col gap-4 overflow-y-auto p-5 sm:p-6">
-                    <div className="pr-11">
-                      <p className="text-xs font-medium text-rose-400">
-                        {expandedPlaybook.category} · {expandedPlaybook.sourceAttribution}
-                      </p>
-                      <motion.h2
-                        layoutId={`firstaid-title-${expandedPlaybook.id}`}
-                        transition={MORPH_SPRING}
-                        className="mt-1 font-display text-xl font-bold text-zinc-50"
-                      >
-                        {expandedPlaybook.title}
-                      </motion.h2>
-                      <motion.p
-                        layoutId={`firstaid-sub-${expandedPlaybook.id}`}
-                        transition={MORPH_SPRING}
-                        className="mt-1.5 text-sm leading-relaxed text-zinc-300"
-                      >
-                        {expandedPlaybook.summary}
-                      </motion.p>
-                    </div>
-
-                    <motion.div
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 6 }}
-                      transition={{ duration: 0.2 }}
-                      className="flex flex-col gap-4"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleReadAloud(expandedPlaybook)}
-                          aria-pressed={isSpeaking}
-                          className={`inline-flex min-h-[40px] items-center gap-2 rounded-full border px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
-                            isSpeaking
-                              ? 'border-rose-500/60 bg-[#3B1519] text-rose-100'
-                              : 'border-[#27272A] bg-[#09090B] text-zinc-100 hover:border-zinc-500'
-                          }`}
-                        >
-                          <Volume2 className="h-4 w-4 text-rose-400" aria-hidden="true" />
-                          <span>{isSpeaking ? 'Stop Reading' : 'Read Aloud'}</span>
-                        </button>
-
-                        {expandedPlaybook.hasCprMetronome && (
-                          <button
-                            type="button"
-                            onClick={toggleCprMetronome}
-                            aria-pressed={cprMetronomeOn}
-                            className={`inline-flex min-h-[40px] items-center gap-2 rounded-full border px-4 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
-                              cprMetronomeOn
-                                ? 'border-rose-500/60 bg-[#3B1519] text-rose-100'
-                                : 'border-[#27272A] bg-[#09090B] text-zinc-200 hover:border-zinc-500'
-                            }`}
-                          >
-                            <Activity className="h-4 w-4 text-rose-400" aria-hidden="true" />
-                            <span>{cprMetronomeOn ? 'Stop 110 BPM' : '110 BPM Beat'}</span>
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 rounded-xl border border-rose-900/50 bg-[#201114] px-3.5 py-2.5 text-xs font-medium text-rose-200">
-                        <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" aria-hidden="true" />
-                        <span>{expandedPlaybook.callEmergencyNote}</span>
-                      </div>
-
-                      <CollapsingStepChecklist
-                        groupId={`firstaid-${expandedPlaybook.id}`}
-                        tone="emergency"
-                        title="Protocol Steps"
-                        steps={expandedPlaybook.steps.map((step, idx) => ({
-                          id: step.id,
-                          title: `${idx + 1}. ${step.instruction}`,
-                          detail: step.detail,
-                          critical: step.critical,
-                          icon: step.critical ? (
-                            <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : idx === 0 ? (
-                            <HeartPulse className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <span className="font-mono text-[11px] font-bold tabular-nums">
-                              {idx + 1}
-                            </span>
-                          ),
-                        }))}
-                        completedIds={checkedSteps}
-                        onToggle={(stepId) =>
-                          setCheckedSteps((prev) => ({
-                            ...prev,
-                            [stepId]: !prev[stepId],
-                          }))
-                        }
-                        onReset={() => {
-                          setCheckedSteps((prev) => {
-                            const next = { ...prev };
-                            expandedPlaybook.steps.forEach((s) => {
-                              delete next[s.id];
-                            });
-                            return next;
-                          });
-                        }}
-                      />
-
-                      <div className="rounded-xl border border-[#27272A] bg-[#09090B] p-4">
-                        <h3 className="font-display text-xs font-semibold text-rose-400">
-                          Critical Precautions — Do Not
-                        </h3>
-                        <ul className="mt-2 space-y-1.5 text-xs leading-relaxed text-zinc-300 list-disc list-inside">
-                          {expandedPlaybook.doNot.map((rule) => (
-                            <li key={rule}>{rule}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    </motion.div>
-                  </div>
-                </motion.section>
-              </div>
-            )}
-        </div>
-      )}
-
-      {/* Floating Hands-Free Emergency & Survival Voice Router Mic Button (elevated at bottom-24 to clear bottom nav & ICE Card) */}
-      <div className="fixed bottom-24 right-4 z-30 flex flex-col items-end gap-2">
-        {showVoiceDrawer && (
-          <div className="w-76 rounded-2xl border border-[#27272A] bg-[#141417] p-3.5 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <span className="font-display text-xs font-semibold text-rose-300">
-                Whistle → Deterministic Router
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowVoiceDrawer(false)}
-                aria-label="Close voice router panel"
-                className="text-zinc-400 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="mt-1 text-[11px] text-zinc-400">
-              {isListening ? (
-                <TextShimmer>Whistle listening...</TextShimmer>
-              ) : isTranscribing ? (
-                <TextShimmer>Thinking...</TextShimmer>
-              ) : (
-                'Speak or tap a First Aid or Survival phrase:'
-              )}
-              {isListening && liveCaption && !liveCaption.toLowerCase().includes('listening') && (
-                <span className="ml-1.5 text-zinc-400">· {liveCaption}</span>
-              )}
-            </p>
-            <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {[
-                'How to purify water',
-                'ORS recipe',
-                'Morse code SOS',
-                '72-hour Go-Bag',
-                'Choking',
-                'CPR',
-                'SOS Siren',
-              ].map((phrase) => (
-                <button
-                  key={phrase}
-                  type="button"
-                  onClick={() => startListening(phrase)}
-                  className="min-h-[34px] rounded-full border border-[#27272A] bg-[#09090B] px-3 text-[11px] font-medium text-zinc-200 hover:border-rose-500/50 hover:text-rose-200"
-                >
-                  “{phrase}”
-                </button>
-              ))}
-            </div>
+        {torchStatus && (
+          <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-1.5">
+            {torchStatus}
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => {
-            if (isListening) {
-              stopListening();
-            } else {
-              setShowVoiceDrawer((v) => !v);
-              startListening();
-            }
-          }}
-          aria-label="Hands-free emergency voice router"
-          className={`flex h-12 min-w-[48px] items-center justify-center gap-2 rounded-full border px-3 sm:px-4 text-xs font-semibold shadow-xl transition-colors ${
-            isListening
-              ? 'border-rose-400 bg-rose-600 text-white'
-              : 'border-rose-500/45 bg-[#241114]/95 text-rose-100 hover:bg-[#3A161A]'
-          }`}
-        >
-          {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-rose-400" />}
-          <span className="hidden sm:inline">{isListening ? 'Listening…' : 'Voice SOS'}</span>
-        </button>
+        {/* Offline GPS Plus Code Bar */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={handleLocateGps}
+            disabled={gpsLoading}
+            className="flex-1 py-2 px-3 rounded-xl bg-zinc-900 border border-zinc-800 text-left text-xs text-zinc-300 flex items-center gap-2 truncate"
+          >
+            <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">
+              {gpsLoading
+                ? 'Acquiring offline GPS…'
+                : gpsText || 'Tap to get Offline GPS Plus Code'}
+            </span>
+          </button>
+          {gpsText && (
+            <button
+              type="button"
+              onClick={() => void handleCopyGps()}
+              className="px-3 py-2 rounded-xl bg-zinc-800 text-xs text-zinc-200 font-medium flex items-center gap-1 shrink-0"
+            >
+              <Copy className="w-3.5 h-3.5" /> {gpsCopied ? 'Copied' : 'Copy'}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Full-Screen Max-Brightness Solid White Flashlight Fallback */}
-      {torchActive && torchMode === 'screen-strobe' && (
-        <button
-          type="button"
-          onClick={() => void toggleTorch()}
-          aria-label="Turn off max-brightness screen flashlight"
-          className="fixed inset-0 z-50 flex flex-col items-center justify-end bg-white p-8 text-center text-zinc-900"
-        >
-          <span className="rounded-full border-2 border-zinc-900 bg-white/90 px-5 py-2.5 font-display text-sm font-bold text-zinc-950">
-            SCREEN FLASHLIGHT ON · TAP ANYWHERE TO TURN OFF
-          </span>
-        </button>
-      )}
+      {/* Sub-Navigation Pills */}
+      <div className="grid grid-cols-4 gap-1.5 p-1 rounded-2xl bg-zinc-900 border border-zinc-800">
+        {[
+          { id: 'quick' as const, label: 'Top 8', icon: AlertTriangle },
+          { id: 'library' as const, label: `Guides (${FIELD_LIBRARY_TIPS.length})`, icon: BookOpen },
+          { id: 'checkup' as const, label: 'Checkup', icon: Stethoscope },
+          { id: 'ice' as const, label: 'ICE & Vault', icon: UserCheck },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`py-2 px-1 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+                active ? 'bg-zinc-800 text-zinc-50' : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
 
-      {/* Full-Screen High-Contrast SOS Screen Strobe Overlay */}
-      {strobeActive && (
-        <button
-          type="button"
-          onClick={() => void toggleStrobe()}
-          aria-label="Stop emergency SOS strobe"
-          className={`fixed inset-0 z-50 flex flex-col items-center justify-center p-6 text-center transition-none ${
-            strobeFlashWhite ? 'bg-white text-black' : 'bg-rose-700 text-white'
-          }`}
-        >
-          <span className="font-display text-3xl font-bold tracking-tight">
-            SOS VISUAL STROBE
-          </span>
-          <span className="mt-3 rounded-full border-2 border-current px-5 py-2.5 text-sm font-bold">
-            TAP ANYWHERE TO STOP
-          </span>
-        </button>
-      )}
-
-      {/* High-Contrast Full-Screen ICE Medical Card Display Mode */}
-      {iceFullScreen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="ice-fullscreen-title"
-          className="fixed inset-0 z-50 overflow-y-auto bg-white p-5 text-zinc-950"
-        >
-          <div className="mx-auto max-w-xl">
-            <div className="flex items-center justify-between border-b-2 border-rose-600 pb-3">
-              <div>
-                <p className="text-xs font-bold tracking-wide text-rose-700">
-                  IN CASE OF EMERGENCY · MEDICAL ID
-                </p>
-                <h2
-                  id="ice-fullscreen-title"
-                  className="font-display text-3xl font-extrabold text-zinc-950"
+      {/* Sub-Tab 1: Top 8 Main Menu Cards with Nano Banana Diagrams */}
+      {subTab === 'quick' && (
+        <div className="grid grid-cols-2 gap-2.5">
+          {FEATURED_FIELD_TIPS.map((tip) => (
+            <button
+              key={tip.id}
+              type="button"
+              onClick={() => openProtocol(tip.id)}
+              className="text-left rounded-2xl bg-zinc-900/80 hover:bg-zinc-900 border border-zinc-800 overflow-hidden flex flex-col transition-colors"
+            >
+              {tip.diagramId ? (
+                <div className="h-24 w-full bg-zinc-950 overflow-hidden border-b border-zinc-800/80">
+                  <img
+                    src={FIELD_DIAGRAM_PATHS[tip.diagramId]}
+                    alt={tip.title}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              ) : (
+                <div className="h-24 w-full bg-zinc-950/80 border-b border-zinc-800/80 flex items-center justify-center">
+                  <ShieldAlert className="w-8 h-8 text-red-400/70" />
+                </div>
+              )}
+              <div className="p-3 space-y-1 flex-1">
+                <span
+                  className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                    tip.severity === 'Critical'
+                      ? 'bg-red-500/20 text-red-300'
+                      : 'bg-amber-500/20 text-amber-300'
+                  }`}
                 >
-                  {iceCard.fullName}
-                </h2>
+                  {tip.severity}
+                </span>
+                <div className="text-xs font-bold text-zinc-100 leading-snug">{tip.title}</div>
+                <div className="text-[10px] text-zinc-500">{tip.sourceBadge}</div>
               </div>
-              <button
-                type="button"
-                onClick={() => setIceFullScreen(false)}
-                aria-label="Close full-screen ICE card"
-                className="flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl bg-zinc-900 text-white"
-              >
-                <X className="h-6 w-6" />
-              </button>
-            </div>
-
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <div className="rounded-2xl border-2 border-rose-600 bg-rose-50 p-4">
-                <p className="text-xs font-bold text-rose-800">BLOOD GROUP</p>
-                <p className="mt-1 font-mono text-4xl font-black text-rose-700">
-                  {iceCard.bloodGroup || 'Unknown'}
-                </p>
-              </div>
-              <div className="rounded-2xl border-2 border-zinc-900 bg-zinc-100 p-4">
-                <p className="text-xs font-bold text-zinc-700">DATE OF BIRTH</p>
-                <p className="mt-1 font-mono text-xl font-bold text-zinc-950 tabular-nums">
-                  {iceCard.dateOfBirth || 'Not set'}
-                </p>
-                <p className="mt-1 text-xs font-semibold text-zinc-700">
-                  Organ Donor: {iceCard.organDonor ? 'YES' : 'NO'}
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4 space-y-3">
-              <div className="rounded-2xl border-2 border-zinc-900 p-4">
-                <p className="text-xs font-bold text-rose-700">ALLERGIES</p>
-                <p className="mt-1 text-lg font-bold text-zinc-950">
-                  {iceCard.allergies || 'None reported'}
-                </p>
-              </div>
-              <div className="rounded-2xl border-2 border-zinc-300 p-4">
-                <p className="text-xs font-bold text-zinc-600">MEDICATIONS</p>
-                <p className="mt-1 text-base font-semibold text-zinc-950">
-                  {iceCard.medications || 'None reported'}
-                </p>
-              </div>
-              <div className="rounded-2xl border-2 border-zinc-300 p-4">
-                <p className="text-xs font-bold text-zinc-600">MEDICAL CONDITIONS</p>
-                <p className="mt-1 text-base font-semibold text-zinc-950">
-                  {iceCard.conditions || 'None reported'}
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <p className="text-xs font-bold text-zinc-700 mb-2">EMERGENCY CONTACTS</p>
-              <div className="space-y-2">
-                {iceCard.contacts.map((c) => (
-                  <a
-                    key={c.id}
-                    href={`tel:${c.phone.replace(/[^+\d]/g, '')}`}
-                    className="flex min-h-[56px] items-center justify-between rounded-2xl border-2 border-zinc-900 bg-zinc-50 px-4 py-3"
-                  >
-                    <div>
-                      <p className="font-display text-base font-bold text-zinc-950">{c.name}</p>
-                      <p className="text-xs font-medium text-zinc-600">{c.relation}</p>
-                    </div>
-                    <span className="font-mono text-base font-bold text-rose-700 tabular-nums">
-                      {c.phone}
-                    </span>
-                  </a>
-                ))}
-              </div>
-            </div>
-          </div>
+            </button>
+          ))}
         </div>
       )}
 
-      {/* Editable ICE Medical Card Modal */}
-      {iceEditing && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="ice-edit-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-        >
-          <form
-            onSubmit={handleSaveIceForm}
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#27272A] bg-[#141417] p-5"
-          >
+      {/* Sub-Tab 2: 226-Tip Offline Field Library */}
+      {subTab === 'library' && (
+        <FieldLibraryPanel
+          emergencyNumber={emergencyNumber || '112'}
+          bookmarks={fieldBookmarks}
+          onToggleBookmark={onToggleFieldBookmark}
+          torchOn={torchOn}
+          onToggleTorch={() => void handleToggleTorch()}
+          cprActive={cprOn}
+          onToggleCpr={handleToggleCpr}
+          initialOpenTipId={openTipId}
+          onClearInitialTip={() => setOpenTipId(null)}
+        />
+      )}
+
+      {/* Sub-Tab 3: Interactive ABCDE + SAMPLE Medical Checkup */}
+      {subTab === 'checkup' && (
+        <MedicalCheckupWizard
+          emergencyNumber={emergencyNumber || '112'}
+          checkups={checkups}
+          onSaveCheckup={onSaveCheckup}
+          onDeleteCheckup={onDeleteCheckup}
+        />
+      )}
+
+      {/* Sub-Tab 4: Real ICE Medical Card (Zero Fake People) + Offline Medical Reports Vault */}
+      {subTab === 'ice' && (
+        <div className="space-y-4">
+          <div className="p-4 rounded-2xl bg-zinc-900/75 border border-zinc-800 space-y-3">
             <div className="flex items-center justify-between">
-              <h2 id="ice-edit-title" className="font-display text-base font-bold text-zinc-100">
-                Edit Offline ICE Medical Card
-              </h2>
+              <div>
+                <h3 className="text-sm font-bold text-zinc-100">In Case of Emergency (ICE) Card</h3>
+                <p className="text-[11px] text-zinc-500">
+                  Stored locally for paramedics — add only your real medical details.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setIceEditing(false)}
-                aria-label="Cancel editing ICE card"
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-zinc-400 hover:bg-[#1C1C21] hover:text-white"
+                onClick={() => setEditingIce((v) => !v)}
+                className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200"
               >
-                <X className="h-4 w-4" />
+                {editingIce ? 'Cancel' : 'Edit ICE'}
               </button>
             </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block text-xs text-zinc-300">
-                Full Name
-                <input
-                  type="text"
-                  required
-                  value={draftIce.fullName}
-                  onChange={(e) => setDraftIce({ ...draftIce, fullName: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-sm text-zinc-100 focus:border-zinc-500 focus:outline-none"
-                />
-              </label>
+            {editingIce ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={iceDraft.fullName}
+                    onChange={(e) => setIceDraft({ ...iceDraft, fullName: e.target.value })}
+                    placeholder="Full Name"
+                    className="px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                  />
+                  <input
+                    type="text"
+                    value={iceDraft.bloodGroup}
+                    onChange={(e) => setIceDraft({ ...iceDraft, bloodGroup: e.target.value })}
+                    placeholder="Blood Group (e.g. O+)"
+                    className="px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                  />
+                  <input
+                    type="text"
+                    value={iceDraft.allergies}
+                    onChange={(e) => setIceDraft({ ...iceDraft, allergies: e.target.value })}
+                    placeholder="Allergies"
+                    className="col-span-2 px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                  />
+                  <input
+                    type="text"
+                    value={iceDraft.medications}
+                    onChange={(e) => setIceDraft({ ...iceDraft, medications: e.target.value })}
+                    placeholder="Current Medications"
+                    className="col-span-2 px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                  />
+                  <input
+                    type="text"
+                    value={iceDraft.conditions}
+                    onChange={(e) => setIceDraft({ ...iceDraft, conditions: e.target.value })}
+                    placeholder="Medical Conditions"
+                    className="col-span-2 px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100"
+                  />
+                </div>
 
-              <label className="block text-xs text-zinc-300">
-                Blood Group
-                <select
-                  value={draftIce.bloodGroup}
-                  onChange={(e) => setDraftIce({ ...draftIce, bloodGroup: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-sm text-zinc-100 focus:border-zinc-500 focus:outline-none"
-                >
-                  {['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'Unknown'].map((bg) => (
-                    <option key={bg} value={bg}>
-                      {bg}
-                    </option>
+                {/* Add Emergency Contact */}
+                <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+                  <div className="text-[11px] font-semibold text-zinc-400">Emergency Contacts</div>
+                  {iceDraft.contacts.map((c) => (
+                    <div
+                      key={c.id}
+                      className="flex items-center justify-between text-xs bg-zinc-900 px-3 py-2 rounded-lg"
+                    >
+                      <span>
+                        {c.name} ({c.relation}) · {c.phone}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setIceDraft((prev) => ({
+                            ...prev,
+                            contacts: prev.contacts.filter((x) => x.id !== c.id),
+                          }))
+                        }
+                        className="text-zinc-500 hover:text-red-400"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   ))}
-                </select>
-              </label>
-
-              <label className="block text-xs text-zinc-300">
-                Date of Birth
-                <input
-                  type="date"
-                  value={draftIce.dateOfBirth}
-                  onChange={(e) => setDraftIce({ ...draftIce, dateOfBirth: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-sm text-zinc-100 focus:border-zinc-500 focus:outline-none"
-                />
-              </label>
-
-              <label className="flex items-center gap-2.5 pt-5 text-xs text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={draftIce.organDonor}
-                  onChange={(e) => setDraftIce({ ...draftIce, organDonor: e.target.checked })}
-                  className="h-4 w-4 accent-rose-500"
-                />
-                <span>Registered Organ Donor</span>
-              </label>
-            </div>
-
-            <div className="mt-3 space-y-3">
-              <label className="block text-xs text-zinc-300">
-                Allergies
-                <input
-                  type="text"
-                  value={draftIce.allergies}
-                  onChange={(e) => setDraftIce({ ...draftIce, allergies: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-sm text-zinc-100 focus:border-zinc-500 focus:outline-none"
-                />
-              </label>
-              <label className="block text-xs text-zinc-300">
-                Medications
-                <input
-                  type="text"
-                  value={draftIce.medications}
-                  onChange={(e) => setDraftIce({ ...draftIce, medications: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-sm text-zinc-100 focus:border-zinc-500 focus:outline-none"
-                />
-              </label>
-              <label className="block text-xs text-zinc-300">
-                Medical Conditions
-                <input
-                  type="text"
-                  value={draftIce.conditions}
-                  onChange={(e) => setDraftIce({ ...draftIce, conditions: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-[#27272A] bg-[#09090B] px-3 text-sm text-zinc-100 focus:border-zinc-500 focus:outline-none"
-                />
-              </label>
-            </div>
-
-            <div className="mt-4">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-zinc-200">Emergency Contacts</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDraftIce({
-                      ...draftIce,
-                      contacts: [
-                        ...draftIce.contacts,
-                        { id: `ice-${Date.now()}`, name: '', relation: '', phone: '' },
-                      ],
-                    })
-                  }
-                  className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[#27272A] bg-[#09090B] px-3 text-xs text-zinc-200 hover:border-zinc-500"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Add</span>
-                </button>
-              </div>
-              <div className="space-y-2">
-                {draftIce.contacts.map((contact, idx) => (
-                  <div key={contact.id} className="grid grid-cols-[1fr_1fr_auto] gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <input
                       type="text"
-                      placeholder="Name (Relation)"
-                      value={contact.name}
-                      onChange={(e) => {
-                        const next = [...draftIce.contacts];
-                        next[idx] = { ...next[idx], name: e.target.value };
-                        setDraftIce({ ...draftIce, contacts: next });
-                      }}
-                      className="min-h-[40px] rounded-xl border border-[#27272A] bg-[#09090B] px-2.5 text-xs text-zinc-100"
+                      value={newContactName}
+                      onChange={(e) => setNewContactName(e.target.value)}
+                      placeholder="Name"
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100"
+                    />
+                    <input
+                      type="text"
+                      value={newContactRelation}
+                      onChange={(e) => setNewContactRelation(e.target.value)}
+                      placeholder="Relation"
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100"
                     />
                     <input
                       type="tel"
-                      placeholder="Phone number"
-                      value={contact.phone}
-                      onChange={(e) => {
-                        const next = [...draftIce.contacts];
-                        next[idx] = { ...next[idx], phone: e.target.value };
-                        setDraftIce({ ...draftIce, contacts: next });
-                      }}
-                      className="min-h-[40px] rounded-xl border border-[#27272A] bg-[#09090B] px-2.5 font-mono text-xs text-zinc-100 tabular-nums"
+                      value={newContactPhone}
+                      onChange={(e) => setNewContactPhone(e.target.value)}
+                      placeholder="Phone"
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100"
                     />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDraftIce({
-                          ...draftIce,
-                          contacts: draftIce.contacts.filter((c) => c.id !== contact.id),
-                        })
-                      }
-                      aria-label={`Remove contact ${contact.name || idx + 1}`}
-                      className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-zinc-400 hover:bg-[#1C1C21] hover:text-rose-400"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
                   </div>
-                ))}
-              </div>
-            </div>
+                  <button
+                    type="button"
+                    onClick={handleAddContact}
+                    className="w-full py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 font-medium flex items-center justify-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Contact
+                  </button>
+                </div>
 
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setIceEditing(false)}
-                className="min-h-[42px] rounded-full border border-[#27272A] px-4 text-xs font-medium text-zinc-300 hover:border-zinc-500"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="min-h-[42px] rounded-full bg-rose-600 px-5 text-xs font-semibold text-white hover:bg-rose-500"
-              >
-                Save Offline
-              </button>
-            </div>
-          </form>
+                <button
+                  type="button"
+                  onClick={handleSaveIce}
+                  className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs"
+                >
+                  Save ICE Card Offline
+                </button>
+              </div>
+            ) : !iceCard.fullName && !iceCard.bloodGroup && iceCard.contacts.length === 0 ? (
+              <div className="p-5 rounded-xl bg-zinc-950 border border-dashed border-zinc-800 text-center space-y-2">
+                <p className="text-xs text-zinc-400">
+                  No ICE medical details configured yet.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setEditingIce(true)}
+                  className="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-semibold"
+                >
+                  Set Up My ICE Card
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+                    <div className="text-[10px] text-zinc-500">Full Name</div>
+                    <div className="font-semibold text-zinc-100 mt-0.5">
+                      {iceCard.fullName || 'Not set'}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+                    <div className="text-[10px] text-zinc-500">Blood Group</div>
+                    <div className="font-bold text-red-400 mt-0.5">
+                      {iceCard.bloodGroup || 'Not set'}
+                    </div>
+                  </div>
+                  <div className="col-span-2 p-2.5 rounded-xl bg-zinc-950 border border-zinc-800">
+                    <div className="text-[10px] text-zinc-500">Allergies / Meds / Conditions</div>
+                    <div className="text-zinc-200 mt-0.5">
+                      {[iceCard.allergies, iceCard.medications, iceCard.conditions]
+                        .filter(Boolean)
+                        .join(' · ') || 'None recorded'}
+                    </div>
+                  </div>
+                </div>
+
+                {iceCard.contacts.length > 0 && (
+                  <div className="space-y-1.5">
+                    {iceCard.contacts.map((c) => (
+                      <div
+                        key={c.id}
+                        className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-semibold text-zinc-100">{c.name}</div>
+                          <div className="text-[11px] text-zinc-500">
+                            {c.relation} · {c.phone}
+                          </div>
+                        </div>
+                        <a
+                          href={`tel:${c.phone}`}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-semibold flex items-center gap-1"
+                        >
+                          <PhoneCall className="w-3.5 h-3.5" /> Call
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <MedicalReportsVault
+            reports={medicalReports}
+            onAddReport={onAddMedicalReport}
+            onDeleteReport={onDeleteMedicalReport}
+          />
         </div>
       )}
     </div>
   );
-}
+};

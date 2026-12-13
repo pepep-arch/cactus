@@ -4,6 +4,29 @@ export type EngineMode = 'initializing' | 'wasm-live' | 'simulated-demo';
 
 export type BridgeConnectionStatus = 'disconnected' | 'checking' | 'connected' | 'simulated';
 
+export type AccentTheme = 'emerald' | 'cyan' | 'amber' | 'violet' | 'rose';
+
+export type MemoryCategory = 'Personal' | 'Preferences' | 'Projects' | 'Routines';
+
+export interface MemoryItem {
+  id: string;
+  content: string;
+  category: MemoryCategory;
+  createdAt: number;
+  updatedAt: number;
+  source: 'auto' | 'manual';
+}
+
+export interface UserProfile {
+  displayName: string;
+  accent: AccentTheme;
+  emergencyNumber: string;
+  customInstructions: string;
+  quickActions: string[];
+  autoSaveMemories: boolean;
+  onboardingCompleted: boolean;
+}
+
 export interface ModelAssetInfo {
   id: 'cactus-wasm' | 'mirage' | 'whistle' | 'needle3';
   name: string;
@@ -115,7 +138,8 @@ export type PhoneControlActionType =
   | 'place_call'
   | 'send_message'
   | 'launch_app'
-  | 'ui_action';
+  | 'ui_action'
+  | 'device_control';
 
 export interface PendingPhoneAction {
   id: string;
@@ -172,6 +196,7 @@ export interface AgentMessage {
     | { type: 'timer'; timerId: string; label: string; durationSec: number }
     | { type: 'math'; expression: string; result: string; detail: string }
     | { type: 'structured'; record: StructuredRecord }
+    | { type: 'memory'; memoryId: string; content: string; category: MemoryCategory }
     | {
         type: 'cross_tab';
         targetTab: AppTab;
@@ -230,6 +255,70 @@ export interface EmergencyPlaybook {
   hasCprMetronome?: boolean;
   steps: EmergencyPlaybookStep[];
   doNot: string[];
+}
+
+export type FieldLibraryCategory =
+  | 'Immediate Life-Saving'
+  | 'Medical Checkup & Triage'
+  | 'Trauma & Wounds'
+  | 'Bites, Stings & Toxins'
+  | 'Environmental & Heat/Cold'
+  | 'Water & Sanitation'
+  | 'Shelter & Fire'
+  | 'Navigation & Signaling'
+  | 'Natural Disasters'
+  | 'Grid-Down & Home Prep';
+
+export type FieldDiagramId =
+  | 'cpr'
+  | 'bleeding'
+  | 'choking'
+  | 'snakebite'
+  | 'burns'
+  | 'earthquake';
+
+export interface FieldTipStep {
+  text: string;
+  timerSec?: number;
+  critical?: boolean;
+}
+
+export interface FieldTip {
+  id: string;
+  title: string;
+  category: FieldLibraryCategory;
+  severity: 'Critical' | 'High' | 'Standard';
+  sourceBadge: string;
+  summary: string;
+  steps: FieldTipStep[];
+  doNot: string[];
+  diagramId?: FieldDiagramId;
+  featuredOrder?: number;
+  hasCprMetronome?: boolean;
+  keywords: string[];
+}
+
+export interface MedicalCheckupRecord {
+  id: string;
+  timestamp: number;
+  patientName: string;
+  abcde: {
+    airway: string;
+    breathingRate: string;
+    circulationPulse: string;
+    disabilityAvpu: string;
+    exposureTemp: string;
+  };
+  sample: {
+    symptoms: string;
+    allergies: string;
+    medications: string;
+    pastHistory: string;
+    lastIntake: string;
+    events: string;
+  };
+  redFlags: string[];
+  summary: string;
 }
 
 export type SurvivalCategory =
@@ -321,4 +410,7 @@ export interface ExportBundle {
   visionRecords: VisionScanResult[];
   automations: AutomationWorkflow[];
   iceCard: IceMedicalCard;
+  memories?: MemoryItem[];
+  userProfile?: UserProfile;
+  checkups?: MedicalCheckupRecord[];
 }

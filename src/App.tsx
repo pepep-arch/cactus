@@ -9,7 +9,11 @@ import type {
   ChecklistItem,
   EngineMode,
   IceMedicalCard,
+  MedicalCheckupRecord,
   MedicalReportFile,
+  MemoryCategory,
+  MemoryItem,
+  UserProfile,
   ModelAssetInfo,
   NoteItem,
   PendingPhoneAction,
@@ -31,11 +35,13 @@ import { AgentTab } from './tabs/AgentTab';
 import { VisionTab } from './tabs/VisionTab';
 import { EmergencyTab } from './tabs/EmergencyTab';
 import { SystemTab } from './tabs/SystemTab';
+import { OnboardingFlow } from './components/OnboardingFlow';
+import { MemoriesModal } from './components/MemoriesModal';
 
 const WELCOME_MESSAGE: AgentMessage = {
   id: 'msg-welcome',
   role: 'assistant',
-  text: 'Ready offline. Ask Needle 3 to save notes, start timers, run multi-step Automations, or control your phone safely via the Shizuku bridge (with Confirm / Cancel prompts).',
+  text: 'Everything runs privately offline on your device. Ask me to save notes, remember facts, start timers, toggle phone settings, or open emergency guides.',
   timestamp: Date.now(),
   source: 'local-needle3',
 };
@@ -256,6 +262,18 @@ export default function App() {
     offlineStorage.loadSurvivalChecklists()
   );
   const [settings, setSettings] = useState<AppSettings>(() => offlineStorage.loadSettings());
+  const [userProfile, setUserProfile] = useState<UserProfile>(() =>
+    offlineStorage.loadUserProfile()
+  );
+  const [memories, setMemories] = useState<MemoryItem[]>(() => offlineStorage.loadMemories());
+  const [checkups, setCheckups] = useState<MedicalCheckupRecord[]>(() =>
+    offlineStorage.loadCheckups()
+  );
+  const [fieldBookmarks, setFieldBookmarks] = useState<string[]>(() =>
+    offlineStorage.loadFieldBookmarks()
+  );
+  const [memoriesOpen, setMemoriesOpen] = useState(false);
+  const [forceOnboarding, setForceOnboarding] = useState(false);
 
   const [bridgeStatus, setBridgeStatus] = useState<BridgeConnectionStatus>('disconnected');
   const [bridgeMessage, setBridgeMessage] = useState<string | null>(null);
@@ -350,6 +368,22 @@ export default function App() {
     void offlineStorage.saveSettings(settings);
   }, [settings]);
 
+  useEffect(() => {
+    void offlineStorage.saveUserProfile(userProfile);
+  }, [userProfile]);
+
+  useEffect(() => {
+    void offlineStorage.saveMemories(memories);
+  }, [memories]);
+
+  useEffect(() => {
+    void offlineStorage.saveCheckups(checkups);
+  }, [checkups]);
+
+  useEffect(() => {
+    void offlineStorage.saveFieldBookmarks(fieldBookmarks);
+  }, [fieldBookmarks]);
+
   // Live 1s countdown timer loop + Web Audio completion chime
   useEffect(() => {
     const hasRunning = timers.some((t) => t.status === 'running');
@@ -424,10 +458,19 @@ export default function App() {
       setIsProcessing(true);
 
       try {
+        const memorySummary = [
+          userProfile.displayName ? `User: ${userProfile.displayName}` : '',
+          userProfile.customInstructions ? `Preferences: ${userProfile.customInstructions}` : '',
+          ...memories.slice(0, 12).map((m) => `[${m.category}] ${m.content}`),
+        ]
+          .filter(Boolean)
+          .join('\n');
+
         const res = await cactusClient.runNeedle(
           text,
           attachedVision ?? undefined,
-          settings.confidenceThreshold
+          settings.confidenceThreshold,
+          memorySummary || undefined
         );
 
         let actionCard: AgentMessage['actionCard'];
@@ -486,6 +529,45 @@ export default function App() {
               arguments: res.arguments,
               status: 'pending',
             };
+          }
+        } else if (res.toolName === 'save_memory') {
+          const content = String(res.arguments.content || text).trim();
+          const category = (res.arguments.category as MemoryCategory) || 'Personal';
+          if (userProfile.autoSaveMemories) {
+            const newMem: MemoryItem = {
+              id: `mem-${Date.now()}`,
+              content,
+              category,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              source: 'auto',
+            };
+            setMemories((prev) => [newMem, ...prev]);
+            actionCard = { type: 'memory', memoryId: newMem.id, content, category };
+            finalReply = `Got it — saved to Memories (${category}).`;
+          } else {
+            finalReply = 'Auto-save Memories is turned off. Open Memories to add this manually.';
+          }
+          appendToolLog({
+            prompt: text,
+            toolName: res.toolName,
+            confidence: res.confidence,
+            latencyMs: res.latencyMs,
+            engine: res.engine,
+            status: 'executed',
+            arguments: res.arguments,
+            resultSummary: `Memory (${category}): ${content.slice(0, 60)}`,
+          });
+        } else if (res.toolName === 'list_memories') {
+          if (memories.length === 0) {
+            finalReply = 'No memories saved yet. Say "Remember that..." or tap Memories to add one.';
+          } else {
+            finalReply =
+              `Here is what I remember (${memories.length}):\n` +
+              memories
+                .slice(0, 8)
+                .map((m) => `• [${m.category}] ${m.content}`)
+                .join('\n');
           }
         } else if (res.toolName === 'create_note') {
           const title = String(res.arguments.title || 'Quick Note');
@@ -1042,6 +1124,9 @@ export default function App() {
       visionRecords: visionHistory,
       automations,
       iceCard,
+      memories,
+      userProfile,
+      checkups,
     });
     triggerDownload(
       JSON.stringify(bundle, null, 2),
@@ -1060,6 +1145,9 @@ export default function App() {
       if (bundle.visionRecords.length > 0) setVisionHistory(bundle.visionRecords);
       if (bundle.automations.length > 0) setAutomations(bundle.automations);
       setIceCard(bundle.iceCard);
+      if (bundle.memories) setMemories(bundle.memories);
+      if (bundle.userProfile) setUserProfile(bundle.userProfile);
+      if (bundle.checkups) setCheckups(bundle.checkups);
       return {
         ok: true,
         message: `Restored ${bundle.notes.length} notes, ${bundle.toolLogs.length} tool logs, ${bundle.visionRecords.length} vision scans, and ICE Card.`,
@@ -1074,8 +1162,10 @@ export default function App() {
 
   const activeTimerCount = timers.filter((t) => t.status === 'running').length;
 
+  const showOnboarding = forceOnboarding || !userProfile.onboardingCompleted;
+
   return (
-    <div className="min-h-dvh bg-[#09090B] text-zinc-100">
+    <div className="min-h-dvh bg-[#09090B] text-zinc-100" data-accent={userProfile.accent}>
       <TopStatusBar
         activeTab={activeTab}
         isOnline={isOnline}
@@ -1100,21 +1190,15 @@ export default function App() {
             bridgeStatus={bridgeStatus}
             isOnline={isOnline}
             settings={settings}
+            userProfile={userProfile}
+            memoriesCount={memories.length}
             isProcessing={isProcessing}
             askingGeminiId={askingGeminiId}
+            onOpenMemories={() => setMemoriesOpen(true)}
             onSendPrompt={(text, source) => void handleSendPrompt(text, source)}
             onAskGemini={(id, prompt) => void handleAskGemini(id, prompt)}
             onConfirmPhoneAction={(id) => void handleConfirmPhoneAction(id)}
             onCancelPhoneAction={handleCancelPhoneAction}
-            onToggleAutoApproveSafe={() =>
-              setSettings((prev) => ({
-                ...prev,
-                bridge: {
-                  ...prev.bridge,
-                  autoApproveSafeActions: !prev.bridge.autoApproveSafeActions,
-                },
-              }))
-            }
             onToggleWorkflow={(id) =>
               setAutomations((prev) =>
                 prev.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w))
@@ -1179,25 +1263,23 @@ export default function App() {
 
         {activeTab === 'emergency' && (
           <EmergencyTab
+            emergencyNumber={userProfile.emergencyNumber || '112'}
+            bridgeConfig={settings.bridge}
             iceCard={iceCard}
             onSaveIceCard={setIceCard}
             medicalReports={medicalReports}
             onAddMedicalReport={handleAddMedicalReport}
             onDeleteMedicalReport={handleDeleteMedicalReport}
-            survivalBookmarks={survivalBookmarks}
-            onToggleSurvivalBookmark={(chapterId) =>
-              setSurvivalBookmarks((prev) =>
-                prev.includes(chapterId)
-                  ? prev.filter((id) => id !== chapterId)
-                  : [...prev, chapterId]
+            checkups={checkups}
+            onSaveCheckup={(rec) => setCheckups((prev) => [rec, ...prev])}
+            onDeleteCheckup={(id) => setCheckups((prev) => prev.filter((c) => c.id !== id))}
+            fieldBookmarks={fieldBookmarks}
+            onToggleFieldBookmark={(tipId) =>
+              setFieldBookmarks((prev) =>
+                prev.includes(tipId) ? prev.filter((id) => id !== tipId) : [...prev, tipId]
               )
             }
-            survivalChecklists={survivalChecklists}
-            onToggleSurvivalChecklistItem={(itemId) =>
-              setSurvivalChecklists((prev) => ({ ...prev, [itemId]: !prev[itemId] }))
-            }
-            initialPlaybookId={requestedPlaybookId}
-            initialSurvivalChapterId={requestedSurvivalChapterId}
+            initialTipId={requestedPlaybookId || requestedSurvivalChapterId}
           />
         )}
 
@@ -1206,12 +1288,16 @@ export default function App() {
             engineMode={engineMode}
             models={models}
             settings={settings}
+            userProfile={userProfile}
             bridgeStatus={bridgeStatus}
             bridgeMessage={bridgeMessage}
             isOnline={isOnline}
             toolLogsCount={toolLogs.length}
             visionRecordsCount={visionHistory.length}
             notesCount={notes.length}
+            memoriesCount={memories.length}
+            onUpdateUserProfile={setUserProfile}
+            onRerunOnboarding={() => setForceOnboarding(true)}
             onVerifyCache={handleVerifyCache}
             onUpdateSettings={setSettings}
             onTestBridge={handleTestBridge}
@@ -1228,6 +1314,61 @@ export default function App() {
         onChangeTab={setActiveTab}
         activeTimerCount={activeTimerCount}
       />
+
+      <MemoriesModal
+        open={memoriesOpen}
+        memories={memories}
+        autoSaveEnabled={userProfile.autoSaveMemories}
+        onToggleAutoSave={(enabled) =>
+          setUserProfile((prev) => ({ ...prev, autoSaveMemories: enabled }))
+        }
+        onAddMemory={(content, category) =>
+          setMemories((prev) => [
+            {
+              id: `mem-${Date.now()}`,
+              content,
+              category,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              source: 'manual',
+            },
+            ...prev,
+          ])
+        }
+        onUpdateMemory={(id, content, category) =>
+          setMemories((prev) =>
+            prev.map((m) =>
+              m.id === id ? { ...m, content, category, updatedAt: Date.now() } : m
+            )
+          )
+        }
+        onDeleteMemory={(id) => setMemories((prev) => prev.filter((m) => m.id !== id))}
+        onClose={() => setMemoriesOpen(false)}
+      />
+
+      {showOnboarding && !showSplash && (
+        <OnboardingFlow
+          profile={userProfile}
+          iceCard={iceCard}
+          onComplete={(nextProfile, nextIce) => {
+            setUserProfile(nextProfile);
+            if (nextIce) setIceCard(nextIce);
+            setForceOnboarding(false);
+            if (nextProfile.displayName) {
+              setMessages((prev) =>
+                prev.length === 1 && prev[0].id === 'msg-welcome'
+                  ? [
+                      {
+                        ...prev[0],
+                        text: `Hi ${nextProfile.displayName}. Everything runs privately offline on your device. Ask me to save notes, remember facts, start timers, toggle phone settings, or open emergency guides.`,
+                      },
+                    ]
+                  : prev
+              );
+            }
+          }}
+        />
+      )}
 
       <AnimatePresence>
         {showSplash && <LaunchSplash onComplete={handleSplashComplete} />}

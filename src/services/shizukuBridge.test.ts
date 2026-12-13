@@ -23,32 +23,31 @@ test('parseTelegramChatWhitelist requires valid numeric Chat IDs', () => {
   assert.deepEqual(ok.ids, ['123456789', '-1009876543210']);
 });
 
-test('shizukuBridge falls back gracefully when local daemon is offline', async () => {
+test('shizukuBridge reports honest ok:false when local daemon is offline', async () => {
   const res = await shizukuBridge.executePhoneAction(
     { url: 'http://127.0.0.1:1', secretToken: '', autoApproveSafeActions: true },
     'launch_app',
     { appName: 'Maps' }
   );
-  assert.equal(res.ok, true);
-  assert.equal(res.simulated, true);
-  assert.ok(res.summary.includes('Maps'));
+  assert.equal(res.ok, false);
+  assert.equal(res.simulated, false);
+  assert.ok(res.summary.toLowerCase().includes('offline'));
 });
 
-test('DEMO_PHONE_SCREEN_URL is a self-contained inline SVG data URL for zero broken images', async () => {
+test('DEMO_PHONE_SCREEN_URL is a self-contained inline SVG data URL and offline capture flags ok:false', async () => {
   assert.ok(DEMO_PHONE_SCREEN_URL.startsWith('data:image/svg+xml;charset=utf-8,'));
   const decoded = decodeURIComponent(
     DEMO_PHONE_SCREEN_URL.replace('data:image/svg+xml;charset=utf-8,', '')
   );
   assert.ok(decoded.includes('<svg'));
   assert.ok(decoded.includes('Team Standup'));
-  assert.ok(decoded.includes('#AX492'));
 
   const shot = await shizukuBridge.captureScreen({
     url: 'http://127.0.0.1:1',
     secretToken: '',
     autoApproveSafeActions: true,
   });
-  assert.equal(shot.ok, true);
+  assert.equal(shot.ok, false);
   assert.equal(shot.simulated, true);
   assert.equal(shot.screenshotUrl, DEMO_PHONE_SCREEN_URL);
 });

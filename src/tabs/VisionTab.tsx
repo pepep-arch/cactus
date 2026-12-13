@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import sampleDeskImg from '../assets/images/vision_sample_desk_1797165014022.jpg';
+import sampleMedkitImg from '../assets/images/vision_sample_medkit_1797165013997.jpg';
 import type { BridgeConfig, EngineMode, VisionScanResult } from '../types';
 import { cactusClient } from '../services/cactusClient';
 import { nativeBridge } from '../services/nativeBridge';
@@ -29,13 +31,13 @@ const SAMPLE_SCENES = [
     id: 'desk' as const,
     label: 'Desk & Receipt',
     subtitle: 'Handwritten list + $14.50 receipt',
-    url: '/src/assets/images/vision_sample_desk_1797165014022.jpg',
+    url: sampleDeskImg,
   },
   {
     id: 'medkit' as const,
     label: 'First Aid Kit',
     subtitle: 'Medicine label + gauze + scissors',
-    url: '/src/assets/images/vision_sample_medkit_1797165013997.jpg',
+    url: sampleMedkitImg,
   },
 ];
 
@@ -415,17 +417,18 @@ export function VisionTab({
               </div>
             </div>
           ) : scan ? (
-            <div className="relative aspect-[4/3] w-full bg-[#09090B]" data-testid="vision-canvas">
+            <div className="relative flex w-full items-center justify-center bg-[#09090B]" data-testid="vision-canvas">
+              <div className="relative inline-block max-h-[65vh] w-full">
               <img
                 src={scan.imageUrl}
                 alt={scan.sceneSummary}
                 referrerPolicy="no-referrer"
-                className="h-full w-full object-contain"
+                className="block max-h-[65vh] w-full object-contain"
               />
 
               <svg
                 viewBox="0 0 1000 750"
-                preserveAspectRatio="xMidYMid meet"
+                preserveAspectRatio="none"
                 className="pointer-events-none absolute inset-0 h-full w-full"
                 aria-hidden="true"
               >
@@ -528,6 +531,7 @@ export function VisionTab({
                     );
                   })}
               </svg>
+              </div>
 
               {isScanning && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/70 backdrop-blur-[2px]">

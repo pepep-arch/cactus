@@ -7,20 +7,15 @@ import type {
 
 const DEMO_PHONE_SCREEN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" width="1200" height="900">
   <rect width="1200" height="900" fill="#18181D"/>
-  <!-- Centered realistic Android phone chassis -->
   <rect x="405" y="42" width="390" height="816" rx="44" fill="#0B0C10" stroke="#2D2E38" stroke-width="5"/>
-  <!-- Status bar -->
   <text x="438" y="84" fill="#E4E4E7" font-family="system-ui,sans-serif" font-size="16" font-weight="600">9:41</text>
   <circle cx="600" cy="76" r="7" fill="#18181E" stroke="#272730" stroke-width="2"/>
   <text x="716" y="84" fill="#D4D4D8" font-family="system-ui,sans-serif" font-size="14" font-weight="600">5G  88%</text>
-  <!-- Search Input (aligns with bbox [0.365, 0.115, 0.27, 0.055]) -->
   <rect x="438" y="106" width="324" height="48" rx="24" fill="#181920" stroke="#2C2E3A" stroke-width="2"/>
   <circle cx="464" cy="130" r="8" fill="none" stroke="#9CA3AF" stroke-width="2"/>
   <line x1="470" y1="136" x2="475" y2="141" stroke="#9CA3AF" stroke-width="2"/>
   <text x="486" y="135" fill="#9CA3AF" font-family="system-ui,sans-serif" font-size="15">Search phone &amp; dashboard</text>
-  <!-- Greeting -->
   <text x="442" y="196" fill="#F4F4F5" font-family="system-ui,sans-serif" font-size="22" font-weight="700">Today Overview</text>
-  <!-- Calendar Reminder Card (aligns with bbox [0.365, 0.24, 0.27, 0.175]) -->
   <rect x="438" y="218" width="324" height="154" rx="18" fill="#132222" stroke="#14B8A6" stroke-opacity="0.45" stroke-width="2"/>
   <rect x="456" y="238" width="28" height="28" rx="7" fill="#14B8A6" fill-opacity="0.2"/>
   <text x="464" y="258" fill="#2DD4BF" font-family="system-ui,sans-serif" font-size="15" font-weight="700">26</text>
@@ -29,7 +24,6 @@ const DEMO_PHONE_SCREEN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="
   <text x="456" y="322" fill="#D4D4D8" font-family="system-ui,sans-serif" font-size="14">10:30 AM · Project X Sync (Video Call)</text>
   <rect x="688" y="326" width="58" height="28" rx="8" fill="#14B8A6"/>
   <text x="703" y="345" fill="#09090B" font-family="system-ui,sans-serif" font-size="13" font-weight="700">Join</text>
-  <!-- SMS Notification Card (aligns with bbox [0.365, 0.422, 0.27, 0.18]) -->
   <rect x="438" y="384" width="324" height="158" rx="18" fill="#121A24" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="2"/>
   <circle cx="470" cy="422" r="16" fill="#0284C7"/>
   <text x="464" y="427" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="14" font-weight="700">P</text>
@@ -38,13 +32,11 @@ const DEMO_PHONE_SCREEN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="
   <text x="456" y="462" fill="#F4F4F5" font-family="system-ui,sans-serif" font-size="16" font-weight="600">Send flight confirmation #AX492</text>
   <text x="456" y="486" fill="#CBD5E1" font-family="system-ui,sans-serif" font-size="15">before 5 PM today please.</text>
   <text x="456" y="522" fill="#38BDF8" font-family="system-ui,sans-serif" font-size="13" font-weight="600">Reply     Mark as read</text>
-  <!-- Ride Receipt Card (aligns with bbox [0.365, 0.61, 0.27, 0.16]) -->
   <rect x="438" y="554" width="324" height="140" rx="18" fill="#1F1912" stroke="#F59E0B" stroke-opacity="0.45" stroke-width="2"/>
   <text x="456" y="582" fill="#FCD34D" font-family="system-ui,sans-serif" font-size="13" font-weight="600">Ride Receipt · Metro Ride</text>
   <text x="456" y="622" fill="#FAFAFA" font-family="system-ui,sans-serif" font-size="24" font-weight="700">$18.40 Paid</text>
   <text x="456" y="652" fill="#D4D4D8" font-family="system-ui,sans-serif" font-size="14">Tue, Oct 26 · 8:15 AM · Downtown</text>
   <text x="668" y="676" fill="#FBBF24" font-family="system-ui,sans-serif" font-size="13" font-weight="600">View details</text>
-  <!-- Android bottom navigation bar -->
   <line x1="438" y1="766" x2="762" y2="766" stroke="#24242E" stroke-width="1.5"/>
   <text x="462" y="802" fill="#A1A1AA" font-family="system-ui,sans-serif" font-size="13">Home</text>
   <text x="546" y="802" fill="#A1A1AA" font-family="system-ui,sans-serif" font-size="13">Search</text>
@@ -153,7 +145,7 @@ export function parseTelegramChatWhitelist(raw: string): {
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs = 2200
+  timeoutMs = 2400
 ): Promise<Response> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
@@ -202,7 +194,7 @@ export const shizukuBridge = {
         return {
           status: 'disconnected',
           connected: false,
-          simulated: true,
+          simulated: false,
           latencyMs,
           message: `Bridge responded with HTTP ${res.status}. Check local secret token.`,
         };
@@ -216,21 +208,18 @@ export const shizukuBridge = {
         connected: true,
         simulated: false,
         latencyMs,
-        bridgeVersion: data.version || '1.0',
+        bridgeVersion: data.version || '2.0',
         shizukuReady: data.shizuku ?? true,
-        message: `Connected to Shizuku/Termux bridge (${latencyMs}ms).`,
+        message: `Connected to Termux/Shizuku bridge (${latencyMs}ms).`,
       };
     } catch {
       const latencyMs = Math.max(1, Date.now() - start);
       return {
         status: 'disconnected',
         connected: false,
-        simulated: true,
+        simulated: false,
         latencyMs,
-        message:
-          'Local bridge unreachable at ' +
-          check.normalized +
-          '. Using safe Demo Fallback until Termux/Shizuku server is running on Android.',
+        message: `Local bridge offline at ${check.normalized}. Start bridge.py in Termux for live Android control.`,
       };
     }
   },
@@ -246,7 +235,7 @@ export const shizukuBridge = {
             headers: buildHeaders(config.secretToken),
             body: JSON.stringify({ format: 'jpeg', quality: 85 }),
           },
-          2400
+          3000
         );
         if (res.ok) {
           const data = (await res.json()) as { dataUrl?: string; width?: number; height?: number };
@@ -261,18 +250,59 @@ export const shizukuBridge = {
           }
         }
       } catch {
-        // Fall through to simulated phone screen capture
+        // Offline below
       }
     }
 
     return {
-      ok: true,
+      ok: false,
       simulated: true,
       screenshotUrl: DEMO_PHONE_SCREEN_URL,
       summary:
-        'Captured preview Android dashboard screen via Demo Fallback (connect Termux bridge at 127.0.0.1:8787 for live device screenshots).',
-      raw: { mode: 'simulated', preset: 'phonescreen' },
+        'Termux/Shizuku bridge is offline — showing sample dashboard preview instead of a live screenshot.',
+      raw: { mode: 'offline-preview', preset: 'phonescreen' },
     };
+  },
+
+  async setTorch(config: BridgeConfig, enabled: boolean): Promise<BridgeActionResult> {
+    const check = validateBridgeUrl(config.url);
+    if (!check.valid) {
+      return { ok: false, simulated: false, summary: check.error || 'Invalid bridge URL.' };
+    }
+    try {
+      const res = await fetchWithTimeout(
+        `${check.normalized}/action/torch`,
+        {
+          method: 'POST',
+          headers: buildHeaders(config.secretToken),
+          body: JSON.stringify({ enabled }),
+        },
+        2200
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { summary?: string };
+        return {
+          ok: true,
+          simulated: false,
+          summary: data.summary || `Hardware flashlight turned ${enabled ? 'ON' : 'OFF'} via Termux.`,
+          raw: data,
+        };
+      }
+    } catch {
+      // Offline
+    }
+    return {
+      ok: false,
+      simulated: false,
+      summary: `Bridge offline at ${check.normalized} — could not toggle hardware torch.`,
+    };
+  },
+
+  async deviceControl(
+    config: BridgeConfig,
+    action: string
+  ): Promise<BridgeActionResult> {
+    return this.executePhoneAction(config, 'device_control', { action });
   },
 
   async executePhoneAction(
@@ -289,67 +319,50 @@ export const shizukuBridge = {
       send_message: '/action/message',
       launch_app: '/action/launch',
       ui_action: '/action/ui',
+      device_control: '/action/device',
     };
 
     const check = validateBridgeUrl(config.url);
-    if (check.valid) {
-      try {
-        const res = await fetchWithTimeout(
-          `${check.normalized}${endpointMap[actionType]}`,
-          {
-            method: 'POST',
-            headers: buildHeaders(config.secretToken),
-            body: JSON.stringify(args),
-          },
-          2400
-        );
-        if (res.ok) {
-          const data = (await res.json().catch(() => ({}))) as { summary?: string };
-          return {
-            ok: true,
-            simulated: false,
-            summary: data.summary || `Executed ${actionType} via Shizuku bridge.`,
-            raw: data,
-          };
-        }
-      } catch {
-        // Fallback to simulated response below
-      }
+    if (!check.valid) {
+      return {
+        ok: false,
+        simulated: false,
+        summary: check.error || 'Invalid bridge URL.',
+      };
     }
 
-    // Graceful simulated/offline preview fallback
-    if (actionType === 'place_call') {
-      const target = String(args.target || args.phone || 'Contact');
+    try {
+      const res = await fetchWithTimeout(
+        `${check.normalized}${endpointMap[actionType]}`,
+        {
+          method: 'POST',
+          headers: buildHeaders(config.secretToken),
+          body: JSON.stringify(args),
+        },
+        3000
+      );
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; summary?: string };
+        return {
+          ok: data.ok !== false,
+          simulated: false,
+          summary: data.summary || `Executed ${actionType} via Shizuku bridge.`,
+          raw: data,
+        };
+      }
+      const errText = await res.text().catch(() => '');
       return {
-        ok: true,
-        simulated: true,
-        summary: `Simulated call intent queued for "${target}" via Shizuku bridge fallback.`,
+        ok: false,
+        simulated: false,
+        summary: `Bridge returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 120)}` : ''}.`,
+      };
+    } catch {
+      return {
+        ok: false,
+        simulated: false,
+        summary: `Termux/Shizuku bridge is offline at ${check.normalized}. Start bridge.py in Termux to run "${actionType}".`,
       };
     }
-    if (actionType === 'send_message') {
-      const recipient = String(args.recipient || 'Contact');
-      const body = String(args.body || '');
-      return {
-        ok: true,
-        simulated: true,
-        summary: `Simulated SMS/message draft to ${recipient}: "${body.slice(0, 80)}${body.length > 80 ? '…' : ''}".`,
-      };
-    }
-    if (actionType === 'launch_app') {
-      const appName = String(args.appName || 'App');
-      return {
-        ok: true,
-        simulated: true,
-        summary: `Simulated Shizuku app launch for "${appName}".`,
-      };
-    }
-    const op = String(args.operation || 'tap');
-    const target = String(args.target || args.text || 'screen coordinates');
-    return {
-      ok: true,
-      simulated: true,
-      summary: `Simulated UI ${op} on "${target}" via Shizuku Accessibility/Input fallback.`,
-    };
   },
 
   async syncTelegramConfig(
@@ -405,7 +418,7 @@ export const shizukuBridge = {
           };
         }
       } catch {
-        // Fallback below
+        // Offline below
       }
     }
 
@@ -414,7 +427,7 @@ export const shizukuBridge = {
       simulated: true,
       status: telegram.enabled ? 'synced-simulated' : 'unlinked',
       message: telegram.enabled
-        ? `Saved locally with ${wl.ids.length} whitelisted Chat ID${wl.ids.length > 1 ? 's' : ''}. Will sync automatically when Termux bridge connects.`
+        ? `Saved locally with ${wl.ids.length} whitelisted Chat ID${wl.ids.length > 1 ? 's' : ''}. Will sync once Termux bridge is running.`
         : 'Telegram Bot link disabled.',
     };
   },

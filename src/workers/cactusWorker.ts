@@ -22,6 +22,7 @@ export type WorkerRequest =
         prompt: string;
         attachedVision?: VisionScanResult;
         confidenceThreshold?: number;
+        memoryContext?: string;
       };
     }
   | {
@@ -132,7 +133,7 @@ const MODEL_SPECS: Array<Omit<ModelAssetInfo, 'status' | 'cachedInSW' | 'actualB
   },
 ];
 
-const BOX_COLORS = ['#14B8A6', '#38BDF8', '#F59E0B', '#A78BFA', '#EF4444', '#22C55E'];
+const BOX_COLORS = ['#10B981', '#38BDF8', '#F59E0B', '#A78BFA', '#EF4444', '#22C55E'];
 
 const NEEDLE_TOOLS_JSON = JSON.stringify([
   {
@@ -211,16 +212,17 @@ const NEEDLE_TOOLS_JSON = JSON.stringify([
     },
   },
   {
-    name: 'ui_action',
-    description: 'Tap, swipe, or type on the Android screen.',
+    name: 'device_control',
+    description: 'Control Android device settings like Wi-Fi, Bluetooth, DND, Torch/Flashlight, Battery, Brightness, or Volume.',
     parameters: {
       type: 'object',
       properties: {
-        operation: { type: 'string', enum: ['tap', 'swipe', 'type'] },
-        target: { type: 'string', description: 'Target element or coordinates' },
-        text: { type: 'string', description: 'Optional text to type' },
+        action: {
+          type: 'string',
+          enum: ['wifi_on', 'wifi_off', 'bt_on', 'bt_off', 'dnd_on', 'dnd_off', 'torch_on', 'torch_off', 'battery'],
+        },
       },
-      required: ['operation', 'target'],
+      required: ['action'],
     },
   },
 ]);
@@ -274,7 +276,7 @@ async function probeModelAsset(
       return { ...spec, status: cachedInSW ? 'cached' : 'ready', cachedInSW, actualBytes: len };
     }
   } catch {
-    // Missing or offline
+    // Offline or missing
   }
 
   return { ...spec, status: 'simulated', cachedInSW };
@@ -287,7 +289,6 @@ async function loadCactusRuntime(): Promise<CactusEmscriptenModule> {
   if (!glueRes.ok) throw new Error('Failed to fetch /models/cactus.js');
   const glueText = await glueRes.text();
 
-  // Wrap classic Emscripten script as ES module so it loads inside a module Worker
   const blobUrl = URL.createObjectURL(
     new Blob([`${glueText}\nexport default createCactus;`], { type: 'text/javascript' })
   );
@@ -501,19 +502,21 @@ const ELEVATED_TOOLS: Record<string, PhoneControlActionType> = {
   send_message: 'send_message',
   launch_app: 'launch_app',
   ui_action: 'ui_action',
+  device_control: 'device_control',
 };
 
 async function runLiveNeedle(
   prompt: string,
   attachedVision?: VisionScanResult,
-  confidenceThreshold = 0.65
+  confidenceThreshold = 0.65,
+  memoryContext?: string
 ): Promise<NeedleToolCallResult | null> {
   const M = await ensureWeightsLoaded(CACTUS_TEXT, '/models/needle3.cact');
 
   if (!needleInitialized) {
     const sysPtr = allocCString(
       M,
-      'You are Cactus Field, an offline Android field assistant. Pick the single best tool for the user request.'
+      'You are Cactus Field, an offline Android field assistant. Pick the single best tool when the user requests an action.'
     );
     const toolsPtr = allocCString(M, NEEDLE_TOOLS_JSON);
     try {
@@ -532,7 +535,8 @@ async function runLiveNeedle(
         .join(' | ')
         .slice(0, 400)}`
     : '';
-  const fullInput = `${prompt}${visionContext}`;
+  const memBlock = memoryContext ? `\nUser memories: ${memoryContext.slice(0, 350)}` : '';
+  const fullInput = `${prompt}${visionContext}${memBlock}`;
 
   const outCap = 64 * 1024;
   const inputPtr = allocCString(M, fullInput);
@@ -565,8 +569,13 @@ async function runLiveNeedle(
   const elevatedType = ELEVATED_TOOLS[call.name];
 
   if (elevatedType) {
-    const targetSummary =
-      String(args.appName || args.target || args.recipient || (call.name === 'take_screenshot' ? 'Android screen' : 'device'));
+    const targetSummary = String(
+      args.appName ||
+        args.action ||
+        args.target ||
+        args.recipient ||
+        (call.name === 'take_screenshot' ? 'Android screen' : 'device')
+    );
     return {
       toolName: call.name,
       confidence,
@@ -577,8 +586,11 @@ async function runLiveNeedle(
       phoneAction: {
         actionType: elevatedType,
         title: `Run ${call.name.replace(/_/g, ' ')}`,
-        description: `Execute ${call.name} on ${targetSummary} via local Shizuku bridge.`,
-        isSafeAction: elevatedType === 'take_screenshot' || elevatedType === 'launch_app',
+        description: `Execute ${call.name} (${targetSummary}) via local Shizuku bridge.`,
+        isSafeAction:
+          elevatedType === 'take_screenshot' ||
+          elevatedType === 'launch_app' ||
+          elevatedType === 'device_control',
       },
     };
   }
@@ -597,8 +609,8 @@ function buildFallbackMirage(width: number, height: number, avgLuminance = 128) 
   const objects: BoundingBox[] = [
     {
       id: 'obj-primary',
-      label: 'Primary Subject',
-      confidence: 0.9,
+      label: 'Demo Subject (WASM offline)',
+      confidence: 0.88,
       bbox: [0.18, 0.18, 0.52, 0.56],
       polygon: [
         [0.18, 0.18],
@@ -606,23 +618,23 @@ function buildFallbackMirage(width: number, height: number, avgLuminance = 128) 
         [0.7, 0.74],
         [0.18, 0.74],
       ],
-      color: '#14B8A6',
+      color: '#10B981',
     },
   ];
   const ocrBlocks: OcrBlock[] = [
     {
       id: 'ocr-fallback',
-      text: `Fallback scan (${width}×${height}px)`,
+      text: `Demo mode (${width}×${height}px) — bundle mirage.cact in APK for live OCR`,
       confidence: 0.75,
       bbox: [0.14, 0.1, 0.72, 0.1],
     },
   ];
   return {
-    sceneSummary: `${lighting} frame (${width}×${height}px) analyzed with fallback engine.`,
+    sceneSummary: `[Demo] ${lighting} frame (${width}×${height}px). Live Mirage WASM runs automatically in the bundled Android APK.`,
     objects,
     ocrBlocks,
     sanitizedTokensCount: 0,
-    rawJson: JSON.stringify({ objects, ocrBlocks }, null, 2),
+    rawJson: JSON.stringify({ mode: 'demo', objects, ocrBlocks }, null, 2),
   };
 }
 
@@ -638,28 +650,32 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     if (req.type === 'needle_infer') {
       const start = performance.now();
-      let result: NeedleToolCallResult | null = null;
+      // Check deterministic local router first for conversational greetings, memory commands, and exact device shortcuts
+      const localMatch = runNeedleToolRouter(
+        req.payload.prompt,
+        req.payload.attachedVision,
+        req.payload.confidenceThreshold ?? 0.65
+      );
+      let result: NeedleToolCallResult = localMatch;
       let usedLive = false;
 
-      if (engineMode === 'wasm-live') {
+      if (engineMode === 'wasm-live' && localMatch.toolName === 'local_fallback') {
         try {
-          result = await runLiveNeedle(
+          const live = await runLiveNeedle(
             req.payload.prompt,
             req.payload.attachedVision,
-            req.payload.confidenceThreshold ?? 0.65
+            req.payload.confidenceThreshold ?? 0.65,
+            req.payload.memoryContext
           );
-          if (result) usedLive = true;
+          if (live) {
+            result = live;
+            usedLive = true;
+          }
         } catch (err) {
           console.warn('[CactusWorker] Live Needle fallback:', err);
         }
-      }
-
-      if (!result) {
-        result = runNeedleToolRouter(
-          req.payload.prompt,
-          req.payload.attachedVision,
-          req.payload.confidenceThreshold ?? 0.65
-        );
+      } else if (engineMode === 'wasm-live') {
+        usedLive = true;
       }
 
       const latencyMs = Math.max(12, Math.round(performance.now() - start));
@@ -740,15 +756,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             M._free(outPtr);
           }
         } catch (err) {
-          console.warn('[CactusWorker] Live Whistle fallback:', err);
+          console.warn('[CactusWorker] Live Whistle error:', err);
         }
-      }
-
-      if (!transcript) {
-        transcript =
-          req.payload.context === 'emergency'
-            ? 'Severe bleeding on arm'
-            : 'Set a timer for 3 minutes for coffee';
       }
 
       self.postMessage({

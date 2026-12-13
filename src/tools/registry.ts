@@ -90,6 +90,17 @@ export const LOCAL_TOOL_REGISTRY: LocalToolDefinition[] = [
     parameters: { operation: '"tap" | "swipe" | "type"', target: 'string', text: 'string?' },
     elevated: true,
   },
+  {
+    name: 'device_control',
+    description: 'Toggle Android Wi-Fi, Bluetooth, Do Not Disturb, Flashlight, or read Battery via Shizuku/Termux bridge.',
+    parameters: { action: '"wifi_on" | "wifi_off" | "bt_on" | "bt_off" | "dnd_on" | "dnd_off" | "torch_on" | "torch_off" | "battery"' },
+    elevated: true,
+  },
+  {
+    name: 'save_memory',
+    description: 'Save a personal fact, preference, project, or routine to offline Memories.',
+    parameters: { content: 'string', category: '"Personal" | "Preferences" | "Projects" | "Routines"' },
+  },
 ];
 
 /**
@@ -411,6 +422,169 @@ export function runNeedleToolRouter(
         needsCloudFallback: false,
       };
     }
+  }
+
+  // 1b. Natural casual chat & assistant help (instant, offline, zero friction)
+  if (
+    /^(?:hi|hello|hey|yo|hiya|namaste|vanakkam|sup|good\s+(?:morning|afternoon|evening|night)|howdy)[!.,?\s]*$/i.test(
+      trimmed
+    )
+  ) {
+    return {
+      toolName: 'chat_reply',
+      confidence: 0.99,
+      arguments: { intent: 'greeting' },
+      replyText:
+        "Hey! I'm running privately offline on your device. I can save notes, remember facts, start timers, run calculations, scan photos, or control your phone via Shizuku. What do you need?",
+      needsCloudFallback: false,
+    };
+  }
+
+  if (/^(?:thanks|thank\s+you|thx|ty|cool|awesome|great|nice|ok|okay|got\s+it)[!.,?\s]*$/i.test(trimmed)) {
+    return {
+      toolName: 'chat_reply',
+      confidence: 0.98,
+      arguments: { intent: 'acknowledgement' },
+      replyText: 'Anytime — ready whenever you need me.',
+      needsCloudFallback: false,
+    };
+  }
+
+  if (/\b(what can you do|help me|your capabilities|how do you work|commands|features)\b/.test(lower)) {
+    return {
+      toolName: 'chat_reply',
+      confidence: 0.97,
+      arguments: { intent: 'capabilities' },
+      replyText:
+        'Everything here runs offline on your phone:\n• Save notes, checklists, expenses & memories ("Remember my blood group is O+")\n• Start countdown timers & convert units / math\n• Control Android via Shizuku (Screenshot, Wi-Fi, Bluetooth, DND, Torch, Battery, Launch App, Call/SMS)\n• Jump straight to Emergency & 200+ Offline Survival Guides.',
+      needsCloudFallback: false,
+    };
+  }
+
+  if (/\b(what do you remember|my memories|show memories|list memories|what do you know about me)\b/.test(lower)) {
+    return {
+      toolName: 'list_memories',
+      confidence: 0.96,
+      arguments: { query: trimmed },
+      replyText: 'Opening your offline Memories summary.',
+      needsCloudFallback: false,
+    };
+  }
+
+  // 1c. Explicit Memory Save ("Remember that...", "Save memory: ...")
+  const memoryMatch = trimmed.match(
+    /^(?:remember\s+(?:that\s+)?|save\s+(?:to\s+)?memor(?:y|ies)\s*:?\s*|keep\s+in\s+mind\s+(?:that\s+)?)(.+)$/i
+  );
+  if (memoryMatch && memoryMatch[1].trim().length > 2) {
+    const content = memoryMatch[1].trim();
+    const category = /\b(prefer|like|love|hate|favorite|always|never|theme|accent)\b/i.test(content)
+      ? 'Preferences'
+      : /\b(project|app|build|exam|jee|study|code|repo|work)\b/i.test(content)
+      ? 'Projects'
+      : /\b(daily|morning|evening|routine|every\s+day|schedule|gym|sleep)\b/i.test(content)
+      ? 'Routines'
+      : 'Personal';
+    return {
+      toolName: 'save_memory',
+      confidence: 0.95,
+      arguments: { content, category },
+      replyText: `Saved to Memories (${category}): "${content}"`,
+      needsCloudFallback: false,
+    };
+  }
+
+  // 1d. Android Device Controls via Shizuku/Termux bridge (Wi-Fi, Bluetooth, DND, Torch, Battery)
+  if (/\b(battery|battery level|battery status|charge level)\b/.test(lower)) {
+    return {
+      toolName: 'device_control',
+      confidence: 0.95,
+      arguments: { action: 'battery' },
+      replyText: 'Checking Android battery status via Termux/Shizuku bridge.',
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: 'Read Battery Status',
+        description: 'Query live battery percentage and temperature via Termux/Shizuku bridge.',
+        isSafeAction: true,
+      },
+    };
+  }
+
+  if (/\b(wi-?fi)\b/.test(lower) && /\b(on|off|enable|disable|toggle|turn)\b/.test(lower)) {
+    const turnOff = /\b(off|disable)\b/.test(lower);
+    const action = turnOff ? 'wifi_off' : 'wifi_on';
+    return {
+      toolName: 'device_control',
+      confidence: 0.94,
+      arguments: { action },
+      replyText: `Ready to turn Wi-Fi ${turnOff ? 'OFF' : 'ON'} via Shizuku bridge.`,
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: turnOff ? 'Turn Wi-Fi OFF' : 'Turn Wi-Fi ON',
+        description: `Switch Android Wi-Fi ${turnOff ? 'off' : 'on'} using Shizuku.`,
+        isSafeAction: true,
+      },
+    };
+  }
+
+  if (/\b(bluetooth|bt)\b/.test(lower) && /\b(on|off|enable|disable|toggle|turn)\b/.test(lower)) {
+    const turnOff = /\b(off|disable)\b/.test(lower);
+    const action = turnOff ? 'bt_off' : 'bt_on';
+    return {
+      toolName: 'device_control',
+      confidence: 0.94,
+      arguments: { action },
+      replyText: `Ready to turn Bluetooth ${turnOff ? 'OFF' : 'ON'} via Shizuku bridge.`,
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: turnOff ? 'Turn Bluetooth OFF' : 'Turn Bluetooth ON',
+        description: `Switch Android Bluetooth ${turnOff ? 'off' : 'on'} using Shizuku.`,
+        isSafeAction: true,
+      },
+    };
+  }
+
+  if (/\b(dnd|do not disturb|silent mode)\b/.test(lower)) {
+    const turnOff = /\b(off|disable)\b/.test(lower);
+    const action = turnOff ? 'dnd_off' : 'dnd_on';
+    return {
+      toolName: 'device_control',
+      confidence: 0.94,
+      arguments: { action },
+      replyText: `Ready to turn Do Not Disturb ${turnOff ? 'OFF' : 'ON'} via Shizuku bridge.`,
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: turnOff ? 'Disable Do Not Disturb' : 'Enable Do Not Disturb',
+        description: `Toggle Android Do Not Disturb ${turnOff ? 'off' : 'on'} via Shizuku.`,
+        isSafeAction: true,
+      },
+    };
+  }
+
+  if (/\b(torch|flashlight)\b/.test(lower) && /\b(on|off|enable|disable|toggle|turn)\b/.test(lower)) {
+    const turnOff = /\b(off|disable)\b/.test(lower);
+    const action = turnOff ? 'torch_off' : 'torch_on';
+    return {
+      toolName: 'device_control',
+      confidence: 0.95,
+      arguments: { action },
+      replyText: `Ready to turn Flashlight ${turnOff ? 'OFF' : 'ON'} via Termux torch.`,
+      needsCloudFallback: false,
+      requiresConfirmation: true,
+      phoneAction: {
+        actionType: 'device_control',
+        title: turnOff ? 'Turn Flashlight OFF' : 'Turn Flashlight ON',
+        description: `Switch rear camera LED flashlight ${turnOff ? 'off' : 'on'}.`,
+        isSafeAction: true,
+      },
+    };
   }
 
   // 2. Cross-tab emergency & survival routing (NEVER AI instructions—jumps straight to verified card/chapter!)

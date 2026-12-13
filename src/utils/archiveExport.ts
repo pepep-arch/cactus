@@ -3,9 +3,12 @@ import type {
   ChecklistItem,
   ExportBundle,
   IceMedicalCard,
+  MedicalCheckupRecord,
+  MemoryItem,
   NoteItem,
   StructuredRecord,
   ToolExecutionLog,
+  UserProfile,
   VisionScanResult,
 } from '../types';
 
@@ -17,11 +20,11 @@ export interface ArchiveInput {
   visionRecords: VisionScanResult[];
   automations: AutomationWorkflow[];
   iceCard: IceMedicalCard;
+  memories?: MemoryItem[];
+  userProfile?: UserProfile;
+  checkups?: MedicalCheckupRecord[];
 }
 
-/**
- * Neutralizes spreadsheet formula injection (=, +, -, @, tab, CR) and applies RFC 4180 CSV quoting.
- */
 export function escapeCsvCell(value: unknown): string {
   const raw = value === null || value === undefined ? '' : String(value);
   const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
@@ -31,10 +34,6 @@ export function escapeCsvCell(value: unknown): string {
   return safe;
 }
 
-/**
- * Compiles local tool execution logs, scanned vision JSON records, and quick notes
- * into a unified, spreadsheet-safe CSV backup archive.
- */
 export function buildBackupCsv(input: {
   toolLogs: ToolExecutionLog[];
   visionRecords: VisionScanResult[];
@@ -91,9 +90,6 @@ export function buildBackupCsv(input: {
   return rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
 }
 
-/**
- * Compiles a complete portable JSON archive (strictly excluding private bridge/Telegram secret tokens).
- */
 export function buildBackupJsonBundle(input: ArchiveInput): ExportBundle {
   return {
     schemaVersion: 2,
@@ -104,12 +100,15 @@ export function buildBackupJsonBundle(input: ArchiveInput): ExportBundle {
     toolLogs: input.toolLogs,
     visionRecords: input.visionRecords.map((scan) => ({
       ...scan,
-      // Keep portable references without duplicating multi-MB inline camera data URLs if huge
-      imageUrl: scan.imageUrl.startsWith('data:') && scan.imageUrl.length > 64000
-        ? '[inline-image-omitted-for-compact-archive]'
-        : scan.imageUrl,
+      imageUrl:
+        scan.imageUrl.startsWith('data:') && scan.imageUrl.length > 64000
+          ? '[inline-image-omitted-for-compact-archive]'
+          : scan.imageUrl,
     })),
     automations: input.automations,
     iceCard: input.iceCard,
+    ...(input.memories ? { memories: input.memories } : {}),
+    ...(input.userProfile ? { userProfile: input.userProfile } : {}),
+    ...(input.checkups ? { checkups: input.checkups } : {}),
   };
 }

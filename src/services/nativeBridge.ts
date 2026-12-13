@@ -1,8 +1,5 @@
-/**
- * Capacitor-ready Native Bridge Abstraction.
- * Uses Capacitor native plugins whenever `window.Capacitor` is available inside
- * an Android APK WebView, and falls back seamlessly to standard Web APIs in browsers.
- */
+import type { BridgeConfig } from '../types';
+import { shizukuBridge } from './shizukuBridge';
 
 interface CapacitorPlugins {
   Haptics?: {
@@ -18,10 +15,6 @@ interface CapacitorPlugins {
   Torch?: {
     enable?: () => Promise<void>;
     disable?: () => Promise<void>;
-  };
-  Preferences?: {
-    get?: (opts: { key: string }) => Promise<{ value: string | null }>;
-    set?: (opts: { key: string; value: string }) => Promise<void>;
   };
 }
 
@@ -89,7 +82,7 @@ export const nativeBridge = {
         await navigator.clipboard.writeText(text);
         return true;
       } catch {
-        // Fallback to textarea copy
+        // Fallback
       }
     }
     try {
@@ -122,7 +115,7 @@ export const nativeBridge = {
         await navigator.share({ title, text });
         return 'shared';
       } catch {
-        // User canceled or blocked in iframe -> copy instead
+        // Fallback to copy
       }
     }
     const copied = await this.copyText(text);
@@ -130,10 +123,16 @@ export const nativeBridge = {
   },
 
   /**
-   * Attempts hardware flashlight via Capacitor Torch plugin or Web MediaStream torch constraint.
-   * Returns 'hardware' if camera LED torch activated, or 'screen-strobe' when falling back to screen strobe.
+   * Real hardware flashlight chain:
+   * 1. Capacitor Torch plugin (native Android)
+   * 2. Termux/Shizuku local bridge POST /action/torch (termux-torch)
+   * 3. Web MediaDevices rear camera LED torch constraint
+   * Returns 'hardware' if LED switched, or 'unavailable' honestly if no hardware torch is accessible.
    */
-  async setTorch(enabled: boolean): Promise<'hardware' | 'screen-strobe'> {
+  async setTorch(
+    enabled: boolean,
+    bridgeConfig?: BridgeConfig
+  ): Promise<'hardware' | 'unavailable'> {
     const plugins = getCapacitor()?.Plugins;
     if (plugins?.Torch) {
       try {
@@ -146,7 +145,14 @@ export const nativeBridge = {
           return 'hardware';
         }
       } catch {
-        // Fallback to Web MediaStream / Screen Strobe
+        // Try next backend
+      }
+    }
+
+    if (bridgeConfig) {
+      const bridgeRes = await shizukuBridge.setTorch(bridgeConfig, enabled);
+      if (bridgeRes.ok) {
+        return 'hardware';
       }
     }
 
@@ -154,8 +160,9 @@ export const nativeBridge = {
       if (activeTorchStream) {
         activeTorchStream.getTracks().forEach((t) => t.stop());
         activeTorchStream = null;
+        return 'hardware';
       }
-      return 'screen-strobe';
+      return 'unavailable';
     }
 
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
@@ -174,10 +181,10 @@ export const nativeBridge = {
         }
         stream.getTracks().forEach((t) => t.stop());
       } catch {
-        // Camera unavailable or no hardware torch -> use full-screen strobe
+        // Camera LED unavailable
       }
     }
-    return 'screen-strobe';
+    return 'unavailable';
   },
 
   async requestPersistentStorage(): Promise<{

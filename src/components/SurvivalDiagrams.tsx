@@ -158,7 +158,7 @@ export function SurvivalDiagram({ diagramId }: SurvivalDiagramProps) {
           <circle cx="388" cy="144" r="6" fill="#F59E0B" />
           <circle cx="564" cy="144" r="6" fill="#14B8A6" />
           <text x="358" y="166" fill="#FCD34D" fontSize="11" fontWeight="700">Tip 1 (West)</text>
-          <text x="512" y="166" fill="#5EEAD4" fontSize="11" fontWeight="700">Tip 2 +20m (East)</text>
+          <text x="512" y="166" fill="#5EEAD4" fontSize="11" fontWeight="700">Tip 2 +20 min (East)</text>
           {/* North arrow */}
           <line x1="478" y1="144" x2="478" y2="90" stroke="#EF4444" strokeWidth="2" />
           <polygon points="478,82 472,94 484,94" fill="#EF4444" />
